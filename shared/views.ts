@@ -656,3 +656,75 @@ export function openGroups(input: ViewInput, groupBy: GroupBy): SectionNode[] {
 export function openCount(workspaces: readonly WorkspaceInfo[]): number {
   return workspaces.filter((workspace) => !workspace.archiving).length;
 }
+
+// ------------------------------------------------------------------ Counts
+
+export interface StatusCounts {
+  needs_input: number;
+  failed: number;
+  attention: number;
+  running: number;
+  doneToday: number;
+}
+
+export type CountKind = keyof StatusCounts;
+
+const COUNT_ORDER: readonly CountKind[] = ["needs_input", "failed", "attention", "running", "doneToday"];
+
+const COUNT_WORDS: Record<CountKind, (count: number) => string> = {
+  needs_input: (count) => `${count} need${count === 1 ? "s" : ""} input`,
+  failed: (count) => `${count} failed`,
+  attention: (count) => `${count} ready to review`,
+  running: (count) => `${count} working`,
+  doneToday: (count) => `${count} done today`,
+};
+
+function zeroCounts(): StatusCounts {
+  return { needs_input: 0, failed: 0, attention: 0, running: 0, doneToday: 0 };
+}
+
+/**
+ * Folder and project row key → per-status counts of every workspace inside, nested workers and
+ * subfolders included. Done counts only when its last activity is today.
+ */
+export function statusCounts(
+  tree: readonly (FolderNode | ProjectNode)[],
+  workspaces: readonly WorkspaceInfo[],
+  midnight: number,
+): Map<string, StatusCounts> {
+  const byKey = new Map(workspaces.map((workspace) => [workspace.key, workspace]));
+  const result = new Map<string, StatusCounts>();
+  const add = (into: StatusCounts, from: StatusCounts) => {
+    for (const kind of COUNT_ORDER) into[kind] += from[kind];
+  };
+  const countWorkspace = (node: WorkspaceNode, into: StatusCounts) => {
+    if (node.indicator !== "done") into[node.indicator] += 1;
+    else {
+      const info = byKey.get(node.workspaceKey);
+      const at = info ? lastActivity(info) : null;
+      if (at !== null && at >= midnight) into.doneToday += 1;
+    }
+    for (const worker of node.workers) countWorkspace(worker, into);
+  };
+  const visit = (node: FolderNode | ProjectNode): StatusCounts => {
+    const counts = zeroCounts();
+    if (node.kind === "folder") for (const child of node.children) add(counts, visit(child));
+    else for (const workspace of node.workspaces) countWorkspace(workspace, counts);
+    result.set(node.key, counts);
+    return counts;
+  };
+  for (const node of tree) visit(node);
+  return result;
+}
+
+/** Non-zero counts in Paseo's status order. */
+export function countEntries(counts: StatusCounts): { kind: CountKind; count: number }[] {
+  return COUNT_ORDER.filter((kind) => counts[kind] > 0).map((kind) => ({ kind, count: counts[kind] }));
+}
+
+/** "2 need input · 1 failed · 5 working · 3 done today". */
+export function countsSummary(counts: StatusCounts): string {
+  return countEntries(counts)
+    .map(({ kind, count }) => COUNT_WORDS[kind](count))
+    .join(" · ");
+}
