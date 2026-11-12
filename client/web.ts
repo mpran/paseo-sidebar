@@ -16,6 +16,7 @@ interface DomNode extends Target {
 interface DataTransfer {
   effectAllowed: string;
   dropEffect: string;
+  readonly types: ArrayLike<string>;
   setData(format: string, data: string): void;
 }
 interface DomDragEvent {
@@ -139,7 +140,13 @@ export function watchDismiss(node: unknown, dismiss: () => void): () => void {
   };
 }
 
-const DRAG_TYPE = "text/plain";
+// A type of our own, so a row dropped on Paseo's composer doesn't insert text.
+const DRAG_TYPE = "application/x-custom-folders";
+
+function carriesOurType(event: DomDragEvent): boolean {
+  const types = event.dataTransfer?.types;
+  return types ? Array.from(types).includes(DRAG_TYPE) : false;
+}
 
 /** HTML5 drag source on a view's DOM node, as Paseo's own file drags do. Returns cleanup. */
 export function attachDragSource(
@@ -172,8 +179,8 @@ export function attachDragSource(
 export type DropVerdict = "ok" | "bad" | "noop";
 
 /**
- * HTML5 drop target. `verdict` returns null when no drag of ours is active, so foreign drags
- * (files, text) pass through untouched. Returns cleanup.
+ * HTML5 drop target. Drags without our type, or while `verdict` returns null (no drag of ours is
+ * active), pass through untouched, e.g. files and text. Returns cleanup.
  */
 export function attachDropTarget(
   node: unknown,
@@ -187,6 +194,7 @@ export function attachDropTarget(
   const element = asNode(node);
   if (!element) return () => {};
   const onOver = (event: DomDragEvent) => {
+    if (!carriesOurType(event)) return;
     const verdict = handlers.verdict();
     if (verdict === null) return;
     event.stopPropagation();
@@ -197,11 +205,11 @@ export function attachDropTarget(
     handlers.onOver(verdict);
   };
   const onLeave = (event: DomDragEvent) => {
-    if (handlers.verdict() === null) return;
+    if (!carriesOurType(event) || handlers.verdict() === null) return;
     if (!element.contains(event.relatedTarget)) handlers.onLeave();
   };
   const onDrop = (event: DomDragEvent) => {
-    if (handlers.verdict() === null) return;
+    if (!carriesOurType(event) || handlers.verdict() === null) return;
     event.preventDefault();
     event.stopPropagation();
     handlers.onDrop();
