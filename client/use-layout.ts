@@ -9,7 +9,7 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function useLayout(liveProjectIds: ReadonlySet<string>) {
+export function useLayout(liveProjectKeys: ReadonlySet<string>) {
   const settings = useSettings(layoutSettings);
   const read = useRpc(layoutRpc.read);
   const write = useRpc(layoutRpc.write);
@@ -20,7 +20,7 @@ export function useLayout(liveProjectIds: ReadonlySet<string>) {
     async (op: LayoutOp): Promise<boolean> => {
       try {
         const result = await runOp(
-          { read: () => read({}), write: (input) => write(input), liveProjectIds },
+          { read: () => read({}), write: (input) => write(input), liveProjectKeys },
           op,
         );
         if (!result.ok) {
@@ -34,7 +34,7 @@ export function useLayout(liveProjectIds: ReadonlySet<string>) {
         return false;
       }
     },
-    [read, write, liveProjectIds, toast, reload],
+    [read, write, liveProjectKeys, toast, reload],
   );
 
   return { settings, run };
