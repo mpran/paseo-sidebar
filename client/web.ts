@@ -140,19 +140,6 @@ export function watchDismiss(node: unknown, dismiss: () => void): () => void {
   };
 }
 
-/** Escape anywhere while an inline edit is open. Returns cleanup. */
-export function watchEscape(cancel: () => void): () => void {
-  if (!isWeb) return () => {};
-  const onKey = (event: DomKeyEvent) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    cancel();
-  };
-  document.addEventListener("keydown", onKey, true);
-  return () => document.removeEventListener("keydown", onKey, true);
-}
-
 const DRAG_TYPE = "text/plain";
 
 /** HTML5 drag source on a view's DOM node, as Paseo's own file drags do. Returns cleanup. */
