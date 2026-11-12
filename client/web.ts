@@ -12,6 +12,8 @@ interface Target {
 interface DomNode extends Target {
   contains(node: unknown): boolean;
   focus(options?: { preventScroll?: boolean }): void;
+  setAttribute(name: string, value: string): void;
+  removeAttribute(name: string): void;
   draggable: boolean;
 }
 interface DataTransfer {
@@ -110,6 +112,14 @@ export function keyDownProps(handle: (event: KeyInput) => void): object {
       });
     },
   };
+}
+
+/** The browser's hover tooltip on a view's DOM node; null removes it. No-op on native. */
+export function setTooltip(node: unknown, text: string | null): void {
+  const element = asNode(node);
+  if (!element) return;
+  if (text === null || text === "") element.removeAttribute("title");
+  else element.setAttribute("title", text);
 }
 
 export function focusNode(node: unknown): void {
