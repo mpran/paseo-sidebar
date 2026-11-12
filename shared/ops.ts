@@ -48,7 +48,7 @@ function normalize(layout: Layout, liveProjectKeys: ReadonlySet<string>): Layout
   return { ...layout, placements: normalizePlacements(layout.placements, liveProjectKeys) };
 }
 
-/** Placement keys are project ref keys; legacy v1 ids are rewritten and dead keys dropped. */
+/** Placement keys are project ref keys; resolvable legacy v1 ids are rewritten, nothing is dropped. */
 export function applyOp(
   current: Layout,
   op: LayoutOp,

@@ -34,30 +34,24 @@ export function resolvePlacement(key: string, liveKeys: Iterable<string>): strin
 }
 
 /**
- * Rewrites legacy keys to ref keys and drops keys that match no live project. A ref key whose
- * host has no live project is kept: the host is offline, not the project gone. With no live
- * projects at all nothing is known yet, so nothing changes.
+ * Rewrites legacy keys that resolve to a live project to its ref key and keeps every other key
+ * as is. Nothing is ever dropped: at startup only some projects may have loaded, which looks
+ * the same as projects that left Paseo. An existing ref key wins over a legacy key for the same
+ * project.
  */
 export function normalizePlacements(
   placements: Readonly<Record<string, string>>,
   liveKeys: ReadonlySet<string>,
 ): Record<string, string> {
-  if (liveKeys.size === 0) return { ...placements };
-  const liveHosts = new Set<string>();
-  for (const key of liveKeys) {
-    const parsed = parsePlacementKey(key);
-    if (parsed) liveHosts.add(parsed.hostId);
-  }
   const result: Record<string, string> = {};
   const legacy: [string, string][] = [];
   for (const [key, folderId] of Object.entries(placements)) {
-    const parsed = parsePlacementKey(key);
-    if (!parsed) legacy.push([key, folderId]);
-    else if (liveKeys.has(key) || !liveHosts.has(parsed.hostId)) result[key] = folderId;
+    if (parsePlacementKey(key) || resolvePlacement(key, liveKeys) === null) result[key] = folderId;
+    else legacy.push([key, folderId]);
   }
   for (const [key, folderId] of legacy) {
-    const resolved = resolvePlacement(key, liveKeys);
-    if (resolved !== null && !(resolved in result)) result[resolved] = folderId;
+    const resolved = resolvePlacement(key, liveKeys) as string;
+    if (!(resolved in result)) result[resolved] = folderId;
   }
   return result;
 }

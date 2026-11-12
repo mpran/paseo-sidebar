@@ -120,6 +120,13 @@ describe("deleteFolder", () => {
     expect(next.placements).toEqual({});
   });
 
+  it("re-parents placements that don't resolve to a live project", () => {
+    const gone = projectKey("mac", "gone");
+    const layout: Layout = { ...base, placements: { [P1]: "b", [gone]: "b", legacy: "b" } };
+    const next = ok(applyOp(layout, { type: "deleteFolder", folderId: "b" }, live));
+    expect(next.placements).toEqual({ [P1]: "a", [gone]: "a", legacy: "a" });
+  });
+
   it("rejects a missing folder", () => {
     expect(error(applyOp(base, { type: "deleteFolder", folderId: "zz" }, live))).toBe(MISSING_FOLDER);
   });
@@ -200,10 +207,10 @@ describe("restore", () => {
     expect(restored).toEqual(base);
   });
 
-  it("normalizes the snapshot's placements", () => {
+  it("rewrites the snapshot's resolvable legacy keys and keeps the rest", () => {
     const snapshot: Layout = { ...base, placements: { p2: "a", [projectKey("mac", "gone")]: "a" } };
     const restored = ok(applyOp(EMPTY, { type: "restore", layout: snapshot }, live));
-    expect(restored.placements).toEqual({ [P2]: "a" });
+    expect(restored.placements).toEqual({ [P2]: "a", [projectKey("mac", "gone")]: "a" });
   });
 
   it("refuses an invalid snapshot", () => {
@@ -215,16 +222,22 @@ describe("restore", () => {
 });
 
 describe("normalization", () => {
-  it("drops placements of projects that left Paseo on any successful op", () => {
+  it("keeps a dead ref key through an op", () => {
     const layout: Layout = { ...base, placements: { [P1]: "b", [projectKey("mac", "gone")]: "a" } };
     const next = ok(applyOp(layout, { type: "renameFolder", folderId: "a", name: "X" }, live));
-    expect(next.placements).toEqual({ [P1]: "b" });
+    expect(next.placements).toEqual({ [P1]: "b", [projectKey("mac", "gone")]: "a" });
   });
 
-  it("rewrites a v1 layout's bare project ids to ref keys on any successful op", () => {
+  it("keeps placements of projects that haven't loaded yet", () => {
+    const layout: Layout = { ...base, placements: { [P1]: "b", [P2]: "a", p3: "c" } };
+    const next = ok(applyOp(layout, { type: "renameFolder", folderId: "a", name: "X" }, new Set([P1])));
+    expect(next.placements).toEqual({ [P1]: "b", [P2]: "a", p3: "c" });
+  });
+
+  it("rewrites a v1 layout's resolvable bare ids to ref keys and keeps the rest", () => {
     const v1: Layout = { ...base, placements: { p1: "b", p2: "a", gone: "a" } };
     const next = ok(applyOp(v1, { type: "pinFolder", folderId: "a", pinned: true }, live, now));
-    expect(next.placements).toEqual({ [P1]: "b", [P2]: "a" });
+    expect(next.placements).toEqual({ [P1]: "b", [P2]: "a", gone: "a" });
   });
 });
 

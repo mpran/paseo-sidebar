@@ -61,10 +61,21 @@ describe("normalizePlacements", () => {
     });
   });
 
-  it("drops keys that match no live project", () => {
+  it("keeps keys that match no live project", () => {
     expect(normalizePlacements({ [mac("gone")]: "a", gone: "b", p2: "c" }, live)).toEqual({
+      [mac("gone")]: "a",
+      gone: "b",
       [mac("p2")]: "c",
     });
+  });
+
+  it("keeps every other placement when only some projects have loaded", () => {
+    const placements = { [mac("p1")]: "a", [mac("p7")]: "b", [box("p8")]: "c" };
+    expect(normalizePlacements(placements, new Set([mac("p1")]))).toEqual(placements);
+  });
+
+  it("keeps an unresolved legacy key", () => {
+    expect(normalizePlacements({ p9: "a" }, live)).toEqual({ p9: "a" });
   });
 
   it("prefers an existing ref key over a legacy key for the same project", () => {
