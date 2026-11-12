@@ -5,6 +5,7 @@ import {
   layoutSettings,
   validateLayout,
   validateName,
+  viewPrefs,
   viewSettings,
 } from "../shared/layout";
 
@@ -126,6 +127,55 @@ describe("viewSettings", () => {
   it("parses saved row keys", () => {
     expect(viewSettings.schema.parse({ expanded: ["folder:a"] })).toEqual({
       expanded: ["folder:a"],
+    });
+  });
+
+  it("parses the view mode, Display choices, grouping and collapsed headers", () => {
+    const stored = {
+      expanded: ["folder:a"],
+      mode: "focus",
+      groupBy: "status",
+      shownAbove: "hide",
+      folderStatus: "counts",
+      density: "compact",
+      collapsed: ["section:focus:today"],
+    };
+    expect(viewSettings.schema.parse(stored)).toEqual(stored);
+  });
+
+  it("drops an unknown choice instead of rejecting the whole document", () => {
+    expect(
+      viewSettings.schema.parse({ expanded: ["folder:a"], mode: "kanban", density: 3 }),
+    ).toEqual({ expanded: ["folder:a"] });
+  });
+});
+
+describe("viewPrefs", () => {
+  it("defaults to Folders, group by folder, keep, dot and comfortable", () => {
+    expect(viewPrefs({})).toEqual({
+      mode: "folders",
+      groupBy: "folder",
+      shownAbove: "keep",
+      folderStatus: "dot",
+      density: "comfortable",
+    });
+  });
+
+  it("keeps saved choices", () => {
+    expect(
+      viewPrefs({
+        mode: "open",
+        groupBy: "recency",
+        shownAbove: "dim",
+        folderStatus: "counts",
+        density: "compact",
+      }),
+    ).toEqual({
+      mode: "open",
+      groupBy: "recency",
+      shownAbove: "dim",
+      folderStatus: "counts",
+      density: "compact",
     });
   });
 });

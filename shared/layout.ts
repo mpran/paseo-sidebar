@@ -72,10 +72,57 @@ export const layoutSettings = defineSettings({
 
 export const layoutRpc = settingsRpc(layoutSettings.id);
 
-/** Row keys: folder:<id>, project:<refKey>, workspace:<refKey>. Unset until the first save. */
-export const viewSchema = z.object({ expanded: z.array(z.string()).optional() });
+export const VIEW_MODES = ["folders", "focus", "open"] as const;
+export const GROUP_BYS = ["folder", "project", "status", "recency"] as const;
+export const SHOWN_ABOVE = ["keep", "dim", "hide"] as const;
+export const FOLDER_STATUSES = ["dot", "counts"] as const;
+export const DENSITIES = ["comfortable", "compact"] as const;
+
+export type ViewMode = (typeof VIEW_MODES)[number];
+export type GroupBy = (typeof GROUP_BYS)[number];
+export type ShownAbove = (typeof SHOWN_ABOVE)[number];
+export type FolderStatus = (typeof FOLDER_STATUSES)[number];
+export type Density = (typeof DENSITIES)[number];
+
+/** An optional choice; a value this version doesn't know is dropped, not a parse error. */
+function choice<const T extends readonly [string, ...string[]]>(values: T) {
+  return z.enum(values).optional().catch(undefined);
+}
+
+/**
+ * Every field is optional, so documents saved before a field existed still parse.
+ * `expanded`: row keys folder:<id>, project:<refKey>, workspace:<refKey>; unset until the first
+ * save. `collapsed`: section and group header keys; unset until the first header toggle.
+ */
+export const viewSchema = z.object({
+  expanded: z.array(z.string()).optional(),
+  mode: choice(VIEW_MODES),
+  groupBy: choice(GROUP_BYS),
+  shownAbove: choice(SHOWN_ABOVE),
+  folderStatus: choice(FOLDER_STATUSES),
+  density: choice(DENSITIES),
+  collapsed: z.array(z.string()).optional().catch(undefined),
+});
 
 export type ViewState = z.output<typeof viewSchema>;
+
+export interface ViewPrefs {
+  mode: ViewMode;
+  groupBy: GroupBy;
+  shownAbove: ShownAbove;
+  folderStatus: FolderStatus;
+  density: Density;
+}
+
+export function viewPrefs(state: ViewState): ViewPrefs {
+  return {
+    mode: state.mode ?? "folders",
+    groupBy: state.groupBy ?? "folder",
+    shownAbove: state.shownAbove ?? "keep",
+    folderStatus: state.folderStatus ?? "dot",
+    density: state.density ?? "comfortable",
+  };
+}
 
 export const viewSettings = defineSettings({
   id: "view",
