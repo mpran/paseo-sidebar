@@ -1,11 +1,14 @@
-import { FOLDER_NAME_MAX, type Layout } from "./layout";
+import { FOLDER_NAME_MAX, type Layout, validateLayout } from "./layout";
+import { normalizePlacements } from "./placement";
 
 export type LayoutOp =
   | { type: "createFolder"; id: string; name: string; parentId: string | null }
   | { type: "renameFolder"; folderId: string; name: string }
   | { type: "moveFolder"; folderId: string; parentId: string | null }
   | { type: "deleteFolder"; folderId: string }
-  | { type: "placeProject"; projectId: string; folderId: string | null };
+  | { type: "placeProject"; projectKey: string; folderId: string | null }
+  | { type: "pinFolder"; folderId: string; pinned: boolean }
+  | { type: "restore"; layout: Layout };
 
 export type OpResult = { ok: true; layout: Layout } | { ok: false; error: string };
 
@@ -41,18 +44,18 @@ export function descendantIds(layout: Layout, folderId: string): Set<string> {
   return result;
 }
 
-export function pruneProjects(layout: Layout, liveProjectIds: ReadonlySet<string>): Layout {
-  const placements = Object.fromEntries(
-    Object.entries(layout.placements).filter(([projectId]) => liveProjectIds.has(projectId)),
-  );
-  return { ...layout, placements };
+function normalize(layout: Layout, liveProjectKeys: ReadonlySet<string>): Layout {
+  return { ...layout, placements: normalizePlacements(layout.placements, liveProjectKeys) };
 }
 
+/** Placement keys are project ref keys; legacy v1 ids are rewritten and dead keys dropped. */
 export function applyOp(
-  layout: Layout,
+  current: Layout,
   op: LayoutOp,
-  liveProjectIds: ReadonlySet<string>,
+  liveProjectKeys: ReadonlySet<string>,
+  now: () => string = () => new Date().toISOString(),
 ): OpResult {
+  const layout = normalize(current, liveProjectKeys);
   const hasFolder = (id: string) => layout.folders.some((folder) => folder.id === id);
   let next: Layout;
   switch (op.type) {
@@ -63,7 +66,7 @@ export function applyOp(
       if (op.parentId !== null && !hasFolder(op.parentId)) return fail(MISSING_PARENT);
       next = {
         ...layout,
-        folders: [...layout.folders, { id: op.id, name, parentId: op.parentId }],
+        folders: [...layout.folders, { id: op.id, name, parentId: op.parentId, pinnedAt: null }],
       };
       break;
     }
@@ -114,14 +117,32 @@ export function applyOp(
       break;
     }
     case "placeProject": {
-      if (!liveProjectIds.has(op.projectId)) return fail(MISSING_PROJECT);
+      if (!liveProjectKeys.has(op.projectKey)) return fail(MISSING_PROJECT);
       if (op.folderId !== null && !hasFolder(op.folderId)) return fail(MISSING_PARENT);
       const placements = { ...layout.placements };
-      if (op.folderId === null) delete placements[op.projectId];
-      else placements[op.projectId] = op.folderId;
+      if (op.folderId === null) delete placements[op.projectKey];
+      else placements[op.projectKey] = op.folderId;
       next = { ...layout, placements };
       break;
     }
+    case "pinFolder": {
+      if (!hasFolder(op.folderId)) return fail(MISSING_FOLDER);
+      next = {
+        ...layout,
+        folders: layout.folders.map((folder) => {
+          if (folder.id !== op.folderId) return folder;
+          if (!op.pinned) return { ...folder, pinnedAt: null };
+          return { ...folder, pinnedAt: folder.pinnedAt ?? now() };
+        }),
+      };
+      break;
+    }
+    case "restore": {
+      const issues = validateLayout(op.layout);
+      if (issues.length > 0) return fail(issues[0] as string);
+      next = op.layout;
+      break;
+    }
   }
-  return { ok: true, layout: pruneProjects(next, liveProjectIds) };
+  return { ok: true, layout: normalize(next, liveProjectKeys) };
 }

@@ -11,17 +11,27 @@ import {
   newFolderId,
   type OpResult,
 } from "../shared/ops";
+import { projectKey } from "../shared/placement";
 
-const live = new Set(["p1", "p2"]);
+const P1 = projectKey("mac", "p1");
+const P2 = projectKey("mac", "p2");
+const live = new Set([P1, P2]);
+const NOW = "2026-11-12T10:00:00.000Z";
+const now = () => NOW;
+
+const folder = (id: string, name: string, parentId: string | null, pinnedAt: string | null = null) => ({
+  id,
+  name,
+  parentId,
+  pinnedAt,
+});
 
 const base: Layout = {
-  folders: [
-    { id: "a", name: "Fivetro", parentId: null },
-    { id: "b", name: "WarehouseNow", parentId: "a" },
-    { id: "c", name: "Deep", parentId: "b" },
-  ],
-  placements: { p1: "b" },
+  folders: [folder("a", "Fivetro", null), folder("b", "WarehouseNow", "a"), folder("c", "Deep", "b")],
+  placements: { [P1]: "b" },
 };
+
+const EMPTY: Layout = { folders: [], placements: {} };
 
 function ok(result: OpResult): Layout {
   if (!result.ok) throw new Error(result.error);
@@ -37,12 +47,12 @@ function error(result: OpResult): string {
 describe("createFolder", () => {
   it("adds a top-level folder with a trimmed name", () => {
     const next = ok(applyOp(base, { type: "createFolder", id: "n", name: "  New ", parentId: null }, live));
-    expect(next.folders).toContainEqual({ id: "n", name: "New", parentId: null });
+    expect(next.folders).toContainEqual(folder("n", "New", null));
   });
 
   it("adds a subfolder", () => {
     const next = ok(applyOp(base, { type: "createFolder", id: "n", name: "Sub", parentId: "c" }, live));
-    expect(next.folders).toContainEqual({ id: "n", name: "Sub", parentId: "c" });
+    expect(next.folders).toContainEqual(folder("n", "Sub", "c"));
   });
 
   it("rejects a blank name", () => {
@@ -100,11 +110,11 @@ describe("deleteFolder", () => {
     const next = ok(applyOp(base, { type: "deleteFolder", folderId: "b" }, live));
     expect(next.folders.map((folder) => folder.id)).toEqual(["a", "c"]);
     expect(next.folders.find((folder) => folder.id === "c")?.parentId).toBe("a");
-    expect(next.placements).toEqual({ p1: "a" });
+    expect(next.placements).toEqual({ [P1]: "a" });
   });
 
   it("moves contents of a top-level folder to the top level", () => {
-    const layout: Layout = { ...base, placements: { p1: "a" } };
+    const layout: Layout = { ...base, placements: { [P1]: "a" } };
     const next = ok(applyOp(layout, { type: "deleteFolder", folderId: "a" }, live));
     expect(next.folders.find((folder) => folder.id === "b")?.parentId).toBeNull();
     expect(next.placements).toEqual({});
@@ -117,38 +127,104 @@ describe("deleteFolder", () => {
 
 describe("placeProject", () => {
   it("places a project in a folder", () => {
-    const next = ok(applyOp(base, { type: "placeProject", projectId: "p2", folderId: "c" }, live));
-    expect(next.placements).toEqual({ p1: "b", p2: "c" });
+    const next = ok(applyOp(base, { type: "placeProject", projectKey: P2, folderId: "c" }, live));
+    expect(next.placements).toEqual({ [P1]: "b", [P2]: "c" });
   });
 
   it("moves a project to the top level with null", () => {
-    const next = ok(applyOp(base, { type: "placeProject", projectId: "p1", folderId: null }, live));
+    const next = ok(applyOp(base, { type: "placeProject", projectKey: P1, folderId: null }, live));
     expect(next.placements).toEqual({});
   });
 
   it("rejects a project that is not live", () => {
-    expect(error(applyOp(base, { type: "placeProject", projectId: "gone", folderId: "a" }, live))).toBe(
+    const gone = projectKey("mac", "gone");
+    expect(error(applyOp(base, { type: "placeProject", projectKey: gone, folderId: "a" }, live))).toBe(
       MISSING_PROJECT,
     );
   });
 
   it("rejects a missing folder", () => {
-    expect(error(applyOp(base, { type: "placeProject", projectId: "p2", folderId: "zz" }, live))).toBe(
+    expect(error(applyOp(base, { type: "placeProject", projectKey: P2, folderId: "zz" }, live))).toBe(
       MISSING_PARENT,
     );
   });
 
   it("placing a project in its current folder is a no-op", () => {
-    const next = ok(applyOp(base, { type: "placeProject", projectId: "p1", folderId: "b" }, live));
+    const next = ok(applyOp(base, { type: "placeProject", projectKey: P1, folderId: "b" }, live));
     expect(next).toEqual(base);
+  });
+
+  it("moves a project still stored under its legacy v1 id", () => {
+    const legacy: Layout = { ...base, placements: { p1: "b" } };
+    const next = ok(applyOp(legacy, { type: "placeProject", projectKey: P1, folderId: null }, live));
+    expect(next.placements).toEqual({});
   });
 });
 
-describe("pruning", () => {
+describe("pinFolder", () => {
+  it("pins a folder with the current time", () => {
+    const next = ok(applyOp(base, { type: "pinFolder", folderId: "b", pinned: true }, live, now));
+    expect(next.folders.find((item) => item.id === "b")?.pinnedAt).toBe(NOW);
+  });
+
+  it("keeps the original time when pinning a pinned folder", () => {
+    const pinned: Layout = { folders: [folder("a", "Fivetro", null, "earlier")], placements: {} };
+    const next = ok(applyOp(pinned, { type: "pinFolder", folderId: "a", pinned: true }, live, now));
+    expect(next.folders[0]?.pinnedAt).toBe("earlier");
+  });
+
+  it("unpins a folder", () => {
+    const pinned: Layout = { ...base, folders: [folder("a", "Fivetro", null, "earlier")], placements: {} };
+    const next = ok(applyOp(pinned, { type: "pinFolder", folderId: "a", pinned: false }, live, now));
+    expect(next.folders[0]?.pinnedAt).toBeNull();
+  });
+
+  it("rejects a missing folder", () => {
+    expect(error(applyOp(base, { type: "pinFolder", folderId: "zz", pinned: true }, live, now))).toBe(
+      MISSING_FOLDER,
+    );
+  });
+
+  it("keeps the pin when a folder is renamed or moved", () => {
+    const pinned: Layout = { ...base, folders: [...base.folders.slice(0, 2), folder("c", "Deep", "b", "t")] };
+    const renamed = ok(applyOp(pinned, { type: "renameFolder", folderId: "c", name: "Deeper" }, live));
+    const moved = ok(applyOp(renamed, { type: "moveFolder", folderId: "c", parentId: null }, live));
+    expect(moved.folders.find((item) => item.id === "c")).toEqual(folder("c", "Deeper", null, "t"));
+  });
+});
+
+describe("restore", () => {
+  it("replaces the layout with the snapshot", () => {
+    const deleted = ok(applyOp(base, { type: "deleteFolder", folderId: "b" }, live));
+    const restored = ok(applyOp(deleted, { type: "restore", layout: base }, live));
+    expect(restored).toEqual(base);
+  });
+
+  it("normalizes the snapshot's placements", () => {
+    const snapshot: Layout = { ...base, placements: { p2: "a", [projectKey("mac", "gone")]: "a" } };
+    const restored = ok(applyOp(EMPTY, { type: "restore", layout: snapshot }, live));
+    expect(restored.placements).toEqual({ [P2]: "a" });
+  });
+
+  it("refuses an invalid snapshot", () => {
+    const broken: Layout = { folders: [folder("a", "A", "missing")], placements: {} };
+    expect(error(applyOp(base, { type: "restore", layout: broken }, live))).toBe(
+      "Folder a has a missing parent missing",
+    );
+  });
+});
+
+describe("normalization", () => {
   it("drops placements of projects that left Paseo on any successful op", () => {
-    const layout: Layout = { ...base, placements: { p1: "b", gone: "a" } };
+    const layout: Layout = { ...base, placements: { [P1]: "b", [projectKey("mac", "gone")]: "a" } };
     const next = ok(applyOp(layout, { type: "renameFolder", folderId: "a", name: "X" }, live));
-    expect(next.placements).toEqual({ p1: "b" });
+    expect(next.placements).toEqual({ [P1]: "b" });
+  });
+
+  it("rewrites a v1 layout's bare project ids to ref keys on any successful op", () => {
+    const v1: Layout = { ...base, placements: { p1: "b", p2: "a", gone: "a" } };
+    const next = ok(applyOp(v1, { type: "pinFolder", folderId: "a", pinned: true }, live, now));
+    expect(next.placements).toEqual({ [P1]: "b", [P2]: "a" });
   });
 });
 
