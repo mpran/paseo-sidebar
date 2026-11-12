@@ -54,3 +54,17 @@ export function focusFromKeyboard(input: {
 }): boolean {
   return !input.programmatic && input.now - input.pointerDownAt > POINTER_FOCUS_MS;
 }
+
+export interface ShortcutInput {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+}
+
+/** Paseo's Find keystroke: Command+F on macOS, Control+F elsewhere. */
+export function isFindShortcut(event: ShortcutInput, isMac: boolean): boolean {
+  const primary = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  return primary && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "f";
+}

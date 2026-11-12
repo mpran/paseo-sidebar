@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { POINTER_FOCUS_MS, type NavRow, focusFromKeyboard, navigate } from "../shared/keyboard";
+import {
+  POINTER_FOCUS_MS,
+  type NavRow,
+  focusFromKeyboard,
+  isFindShortcut,
+  navigate,
+} from "../shared/keyboard";
 
 // folder a (expanded)
 //   project p (collapsed)
@@ -80,5 +86,35 @@ describe("focusFromKeyboard", () => {
 
   it("ignores focus the view moved itself", () => {
     expect(focusFromKeyboard({ now: 10_000, pointerDownAt: 0, programmatic: true })).toBe(false);
+  });
+});
+
+describe("isFindShortcut", () => {
+  const press = (key: string, modifiers: Partial<Record<"metaKey" | "ctrlKey" | "shiftKey" | "altKey", boolean>> = {}) => ({
+    key,
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    ...modifiers,
+  });
+
+  it("is Command+F on macOS", () => {
+    expect(isFindShortcut(press("f", { metaKey: true }), true)).toBe(true);
+    expect(isFindShortcut(press("F", { metaKey: true }), true)).toBe(true);
+    // Control+F moves the caret forward in macOS text fields.
+    expect(isFindShortcut(press("f", { ctrlKey: true }), true)).toBe(false);
+  });
+
+  it("is Control+F elsewhere", () => {
+    expect(isFindShortcut(press("f", { ctrlKey: true }), false)).toBe(true);
+    expect(isFindShortcut(press("f", { metaKey: true }), false)).toBe(false);
+  });
+
+  it("ignores other keys and extra modifiers", () => {
+    expect(isFindShortcut(press("g", { metaKey: true }), true)).toBe(false);
+    expect(isFindShortcut(press("f", { metaKey: true, shiftKey: true }), true)).toBe(false);
+    expect(isFindShortcut(press("f", { metaKey: true, altKey: true }), true)).toBe(false);
+    expect(isFindShortcut(press("f"), true)).toBe(false);
   });
 });
