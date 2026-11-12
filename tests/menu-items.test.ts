@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { type MenuEntry, menuFor, touchMenus } from "../shared/menu-items";
+import type { ViewPrefs } from "../shared/layout";
+import {
+  type ChoiceEntry,
+  type MenuEntry,
+  displayMenu,
+  menuFor,
+  modeMenu,
+  touchMenus,
+} from "../shared/menu-items";
 
 const ids = (entries: MenuEntry[]) =>
   entries.map((entry) => (entry.type === "separator" ? "—" : entry.id));
@@ -53,6 +61,122 @@ describe("menuFor", () => {
     expect(menuFor({ kind: "workspace", pinned: true, branch: null })).toContainEqual(
       expect.objectContaining({ id: "pin", label: "Unpin" }),
     );
+  });
+});
+
+describe("menuFor: views", () => {
+  it("adds Show in folders to rows outside the folder tree", () => {
+    expect(
+      ids(menuFor({ kind: "workspace", pinned: false, branch: "main", showInFolders: true })),
+    ).toEqual(["rename", "pin", "showInFolders", "copyBranch", "—", "archive"]);
+    expect(
+      menuFor({ kind: "workspace", pinned: false, branch: null, showInFolders: true }),
+    ).toContainEqual(
+      expect.objectContaining({ id: "showInFolders", label: "Show in folders", icon: "FolderOpen" }),
+    );
+  });
+
+  it("offers Collapse or Expand on a section header", () => {
+    expect(menuFor({ kind: "section", expanded: true, project: false })).toEqual([
+      { type: "item", id: "toggleSection", label: "Collapse", icon: "ChevronsDownUp" },
+    ]);
+    expect(menuFor({ kind: "section", expanded: false, project: false })).toEqual([
+      { type: "item", id: "toggleSection", label: "Expand", icon: "ChevronsUpDown" },
+    ]);
+  });
+
+  it("offers New workspace on a project group header", () => {
+    expect(ids(menuFor({ kind: "section", expanded: true, project: true }))).toEqual([
+      "newWorkspace",
+      "toggleSection",
+    ]);
+  });
+});
+
+const prefs = (overrides: Partial<ViewPrefs> = {}): ViewPrefs => ({
+  mode: "folders",
+  groupBy: "folder",
+  shownAbove: "keep",
+  folderStatus: "dot",
+  density: "comfortable",
+  ...overrides,
+});
+const summary = (entries: ChoiceEntry[]) =>
+  entries.map((entry) =>
+    entry.type === "header"
+      ? `# ${entry.label}`
+      : entry.type === "separator"
+        ? "—"
+        : `${entry.checked ? "*" : " "}${entry.label}`,
+  );
+
+describe("modeMenu", () => {
+  it("lists the three modes and checks the current one", () => {
+    expect(summary(modeMenu("focus"))).toEqual(["# View", " Folders", "*Focus", " All open"]);
+  });
+
+  it("swaps the current mode's icon for a check and sets the mode", () => {
+    const entries = modeMenu("open");
+    expect(entries[3]).toEqual({
+      type: "choice",
+      label: "All open",
+      hint: "Every open workspace, grouped",
+      icon: "Check",
+      checked: true,
+      set: { mode: "open" },
+    });
+    expect(entries[1]).toMatchObject({ icon: "Folder", checked: false, set: { mode: "folders" } });
+  });
+});
+
+describe("displayMenu", () => {
+  it("shows folder status and density in Folders", () => {
+    expect(summary(displayMenu(prefs(), false))).toEqual([
+      "# Folder status",
+      "*Dot",
+      " Counts",
+      "—",
+      "# Density",
+      "*Comfortable",
+      " Compact",
+    ]);
+  });
+
+  it("adds Workspaces shown above in Focus", () => {
+    expect(summary(displayMenu(prefs({ mode: "focus", shownAbove: "hide" }), false))).toEqual([
+      "# Folder status",
+      "*Dot",
+      " Counts",
+      "—",
+      "# Workspaces shown above",
+      " Keep in folders",
+      " Dim in folders",
+      "*Hide from folders",
+      "—",
+      "# Density",
+      "*Comfortable",
+      " Compact",
+    ]);
+  });
+
+  it("leaves out folder status in All open, which has no folder rows", () => {
+    expect(summary(displayMenu(prefs({ mode: "open", density: "compact" }), false))).toEqual([
+      "# Density",
+      " Comfortable",
+      "*Compact",
+    ]);
+  });
+
+  it("leaves out density on touch layouts, which ignore it", () => {
+    expect(summary(displayMenu(prefs({ mode: "focus" }), true))).not.toContain("# Density");
+    expect(summary(displayMenu(prefs({ mode: "focus" }), true)).at(-1)).toBe(" Hide from folders");
+  });
+
+  it("sets the chosen preference", () => {
+    const counts = displayMenu(prefs(), false).find(
+      (entry) => entry.type === "choice" && entry.label === "Counts",
+    );
+    expect(counts).toMatchObject({ set: { folderStatus: "counts" }, icon: null });
   });
 });
 

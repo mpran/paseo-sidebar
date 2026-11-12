@@ -1,4 +1,8 @@
+import type { ViewMode, ViewPrefs } from "./layout";
+
 export type MenuAction =
+  | "showInFolders"
+  | "toggleSection"
   | "newSubfolder"
   | "rename"
   | "move"
@@ -24,7 +28,14 @@ export type MenuEntry =
 export type MenuSubject =
   | { kind: "folder"; pinned: boolean; parentName: string }
   | { kind: "project"; placed: boolean }
-  | { kind: "workspace"; pinned: boolean; branch: string | null };
+  | {
+      kind: "workspace";
+      pinned: boolean;
+      branch: string | null;
+      /** Rows in Focus sections and All open groups. */
+      showInFolders?: boolean;
+    }
+  | { kind: "section"; expanded: boolean; project: boolean };
 
 const separator: MenuEntry = { type: "separator" };
 
@@ -76,12 +87,113 @@ export function menuFor(subject: MenuSubject): MenuEntry[] {
           icon: subject.pinned ? "PinOff" : "Pin",
         },
       ];
+      if (subject.showInFolders)
+        entries.push({
+          type: "item",
+          id: "showInFolders",
+          label: "Show in folders",
+          icon: "FolderOpen",
+        });
       if (subject.branch !== null)
         entries.push({ type: "item", id: "copyBranch", label: "Copy branch name", icon: "Copy" });
       entries.push(separator, { type: "item", id: "archive", label: "Archive", icon: "Archive" });
       return entries;
     }
+    case "section": {
+      const entries: MenuEntry[] = [];
+      if (subject.project)
+        entries.push({ type: "item", id: "newWorkspace", label: "New workspace", icon: "Plus" });
+      entries.push({
+        type: "item",
+        id: "toggleSection",
+        label: subject.expanded ? "Collapse" : "Expand",
+        icon: subject.expanded ? "ChevronsDownUp" : "ChevronsUpDown",
+      });
+      return entries;
+    }
   }
+}
+
+/** The view switcher and Display menus: radio choices that each set one preference. */
+export type ChoiceEntry =
+  | { type: "header"; label: string }
+  | { type: "separator" }
+  | {
+      type: "choice";
+      label: string;
+      hint?: string;
+      /** Lucide icon name, or null for an empty slot that keeps labels aligned. */
+      icon: string | null;
+      checked: boolean;
+      set: Partial<ViewPrefs>;
+    };
+
+const MODES: readonly { mode: ViewMode; label: string; icon: string; hint: string }[] = [
+  { mode: "folders", label: "Folders", icon: "Folder", hint: "Your folder tree" },
+  { mode: "focus", label: "Focus", icon: "Target", hint: "What needs you, then your folders" },
+  { mode: "open", label: "All open", icon: "List", hint: "Every open workspace, grouped" },
+];
+
+export function modeLabel(mode: ViewMode): { label: string; icon: string } {
+  const found = MODES.find((item) => item.mode === mode) ?? MODES[0]!;
+  return { label: found.label, icon: found.icon };
+}
+
+export function modeMenu(current: ViewMode): ChoiceEntry[] {
+  return [
+    { type: "header", label: "View" },
+    ...MODES.map(
+      (item): ChoiceEntry => ({
+        type: "choice",
+        label: item.label,
+        hint: item.hint,
+        icon: item.mode === current ? "Check" : item.icon,
+        checked: item.mode === current,
+        set: { mode: item.mode },
+      }),
+    ),
+  ];
+}
+
+/**
+ * Display choices for the current mode. Folder status needs folder rows, so All open leaves it
+ * out; touch layouts ignore density, so they leave that out.
+ */
+export function displayMenu(prefs: ViewPrefs, touch: boolean): ChoiceEntry[] {
+  const radio = <K extends keyof ViewPrefs>(
+    label: string,
+    key: K,
+    value: ViewPrefs[K],
+    hint?: string,
+  ): ChoiceEntry => ({
+    type: "choice",
+    label,
+    ...(hint ? { hint } : {}),
+    icon: prefs[key] === value ? "Check" : null,
+    checked: prefs[key] === value,
+    set: { [key]: value } as Partial<ViewPrefs>,
+  });
+  const groups: ChoiceEntry[][] = [];
+  if (prefs.mode !== "open")
+    groups.push([
+      { type: "header", label: "Folder status" },
+      radio("Dot", "folderStatus", "dot", "Most urgent status, on collapsed rows"),
+      radio("Counts", "folderStatus", "counts", "e.g. 2 need input · 5 working · 3 done today"),
+    ]);
+  if (prefs.mode === "focus")
+    groups.push([
+      { type: "header", label: "Workspaces shown above" },
+      radio("Keep in folders", "shownAbove", "keep"),
+      radio("Dim in folders", "shownAbove", "dim"),
+      radio("Hide from folders", "shownAbove", "hide", "A coordinator stays while a worker is still listed"),
+    ]);
+  if (!touch)
+    groups.push([
+      { type: "header", label: "Density" },
+      radio("Comfortable", "density", "comfortable", "Two lines per workspace"),
+      radio("Compact", "density", "compact", "One line, context inline"),
+    ]);
+  return groups.flatMap((group, index) => (index === 0 ? group : [separator as ChoiceEntry, ...group]));
 }
 
 /**
