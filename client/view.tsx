@@ -401,9 +401,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                 show({ message: `Couldn't copy the branch: ${message(error)}`, error: true }),
             );
           } else if (action === "archive")
-            void workspaceAction(workspace.workspaceKey, "Couldn't archive", (handle) =>
-              handle.archive(),
-            );
+            void workspaceAction(workspace.workspaceKey, "Couldn't archive", async (handle) => {
+              // archive() reports a refusal in `error` instead of throwing.
+              const result = await handle.archive();
+              if (result.error) throw new Error(result.error);
+            });
           return;
         }
       }
