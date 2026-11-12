@@ -402,8 +402,10 @@ export function focusSections(input: ViewInput, hold: Hold | null): FocusResult 
     if (!list) continue;
     const order = SECTION_ORDER[definition.id];
     const key = focusSectionKey(definition.id);
+    // A held row promoted out of its held section sorts by its live values.
+    const sectionHold = hold?.section === definition.id ? hold : null;
     const rows = list
-      .map((workspace) => ({ workspace, values: sortValues(workspace, hold) }))
+      .map((workspace) => ({ workspace, values: sortValues(workspace, sectionHold) }))
       .sort((left, right) => order(left.values, right.values) || byTitle(left.workspace, right.workspace))
       .map(({ workspace }) =>
         workspaceRow(workspace, `${key}/${workspace.key}`, {

@@ -303,6 +303,21 @@ describe("held row", () => {
     expect(titles(section(sections, "review"))).toEqual(["A", "C"]);
   });
 
+  it("sorts a row promoted from its held Today section by its live values", () => {
+    const opened = ws("t", "brain", { title: "T", indicator: "done", statusEnteredAt: MIDNIGHT + HOUR });
+    const hold = captureHold(opened, MIDNIGHT);
+    expect(hold?.section).toBe("today");
+    const asked = { ...opened, indicator: "needs_input" as const, statusEnteredAt: MIDNIGHT + 3 * HOUR };
+    const rows = [
+      ws("n1", "brain", { title: "N1", indicator: "needs_input", statusEnteredAt: MIDNIGHT + 4 * HOUR }),
+      ws("n2", "brain", { title: "N2", indicator: "needs_input", statusEnteredAt: MIDNIGHT + 2 * HOUR }),
+      ws("f", "brain", { title: "F", indicator: "failed", statusEnteredAt: MIDNIGHT + 5 * HOUR }),
+      asked,
+    ];
+    const { sections } = focusSections(input(rows), hold);
+    expect(titles(section(sections, "needs"))).toEqual(["N1", "T", "N2", "F"]);
+  });
+
   it("ignores a hold for a workspace that's gone", () => {
     const hold = captureHold(before[1]!, MIDNIGHT);
     const { sections } = focusSections(input([before[0]!]), hold);
