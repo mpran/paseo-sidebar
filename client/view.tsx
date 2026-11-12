@@ -1,0 +1,958 @@
+import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
+import { usePaseo } from "@getpaseo/plugin/client";
+import { Icon, Loading, ScrollView, copyText } from "@getpaseo/plugin/client/ui";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Platform, Pressable, Text, View } from "react-native";
+import { type DragSubject, dropVerdict } from "../shared/drop";
+import type { Size } from "../shared/geometry";
+import { type NavKey, navigate } from "../shared/keyboard";
+import { EMPTY_LAYOUT, type Layout } from "../shared/layout";
+import { type MenuAction, menuFor } from "../shared/menu-items";
+import { type LayoutOp, newFolderId } from "../shared/ops";
+import {
+  TOP_LEVEL,
+  type TreeRow,
+  buildTree,
+  flattenTree,
+  folderOptions,
+  parentFolderName,
+  rowKey,
+} from "../shared/tree";
+import { InlineName } from "./inline-name";
+import { type Anchor, FolderPickerList, MenuList, Popover, Sheet } from "./menu";
+import { EmptyRow, INDENT, Row, RowContext, type RowEnvironment, rowName } from "./rows";
+import { Toast, useViewToast } from "./toast";
+import { useEntities } from "./use-entities";
+import { useLayout } from "./use-layout";
+import { useViewState } from "./use-view-state";
+import {
+  type ContextMenuPoint,
+  type DropVerdict,
+  type KeyInput,
+  attachDropTarget,
+  focusNode,
+  isWeb,
+  keyDownProps,
+} from "./web";
+
+type NodeRow = Exclude<TreeRow, { kind: "empty" }>;
+
+type MoveSubject =
+  | { kind: "folder"; id: string; name: string }
+  | { kind: "project"; key: string; name: string; folderId: string | null };
+
+type Edit =
+  | { kind: "folder"; key: string; folderId: string; initial: string }
+  | { kind: "workspace"; key: string; workspaceKey: string; initial: string }
+  | { kind: "new"; parentId: string | null };
+
+const NAV_KEYS = new Set<string>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
+const TOOLBAR = "toolbar";
+const END = "end";
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function quoted(name: string): string {
+  return `“${name}”`;
+}
+
+export function FoldersView({ theme, layout: host, active, navigation }: PluginSidebarViewProps) {
+  const compact = host.compact;
+  const paseo = usePaseo();
+  const entities = useEntities();
+  const { settings, run } = useLayout(entities.liveProjectKeys);
+  const editable = settings.status === "ready";
+  const layout: Layout = settings.status === "ready" ? settings.values : EMPTY_LAYOUT;
+  const { expanded, setExpanded, expand, ready: viewReady } = useViewState(layout);
+  const tree = useMemo(
+    () => buildTree(layout, entities.projects, entities.workspaces, entities.agents),
+    [layout, entities],
+  );
+  const rows = useMemo(() => flattenTree(tree, expanded), [tree, expanded]);
+  const nodeRows = useMemo(
+    () => rows.filter((row): row is NodeRow => row.kind !== "empty"),
+    [rows],
+  );
+  const rowByKey = useMemo(() => new Map(nodeRows.map((row) => [row.key, row])), [nodeRows]);
+  const { toast, show, hide } = useViewToast();
+
+  const [menu, setMenu] = useState<{ key: string; anchor: Anchor | null; keyboard: boolean } | null>(
+    null,
+  );
+  const [picker, setPicker] = useState<{ subject: MoveSubject; anchor: Anchor | null } | null>(
+    null,
+  );
+  const [edit, setEdit] = useState<Edit | null>(null);
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const [keyboardActive, setKeyboardActive] = useState(false);
+  const keyboardRef = useRef(keyboardActive);
+  keyboardRef.current = keyboardActive;
+  const [drag, setDrag] = useState<{ subject: DragSubject; key: string } | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ target: string; verdict: DropVerdict } | null>(
+    null,
+  );
+  const [size, setSize] = useState<Size>({ width: 0, height: 0 });
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  const root = useRef<View | null>(null);
+  const toolbar = useRef<View | null>(null);
+  const endArea = useRef<View | null>(null);
+  const nodes = useRef(new Map<string, View | null>());
+  const dragRef = useRef<{ subject: DragSubject; key: string } | null>(null);
+  const dismissed = useRef<{ key: string; at: number } | null>(null);
+  const keyboardMenuAt = useRef(0);
+  const pendingFocus = useRef<string | null>(null);
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+
+  const selectedKey = active.workspace ? rowKey("workspace", active.workspace.key) : null;
+  const dragEnabled = isWeb && !compact && editable && edit === null;
+
+  // ---------------------------------------------------------------- focus
+
+  const focusRow = useCallback((key: string) => {
+    setFocusedKey(key);
+    focusNode(nodes.current.get(`focus:${key}`));
+  }, []);
+
+  useEffect(() => {
+    const key = pendingFocus.current;
+    if (key === null || !rowByKey.has(key)) return;
+    pendingFocus.current = null;
+    focusRow(key);
+  }, [rowByKey, focusRow]);
+
+  // ---------------------------------------------------------------- layout ops
+
+  const restore = useCallback(
+    async (before: Layout) => {
+      const result = await run({ type: "restore", layout: before });
+      if (!result.ok) show({ message: result.error, error: true });
+    },
+    [run, show],
+  );
+
+  const runLayout = useCallback(
+    async (op: LayoutOp, done?: { message: string; undo: boolean }): Promise<boolean> => {
+      const result = await run(op);
+      if (!result.ok) {
+        show({ message: result.error, error: true });
+        return false;
+      }
+      if (done)
+        show({
+          message: done.message,
+          undo: done.undo ? () => void restore(result.before) : undefined,
+        });
+      return true;
+    },
+    [run, show, restore],
+  );
+
+  /** Expands a folder and every folder above it. */
+  const reveal = useCallback(
+    (folderId: string | null) => {
+      const keys: string[] = [];
+      const seen = new Set<string>();
+      let current = folderId;
+      while (current !== null && !seen.has(current)) {
+        seen.add(current);
+        keys.push(rowKey("folder", current));
+        current = layoutRef.current.folders.find((folder) => folder.id === current)?.parentId ?? null;
+      }
+      if (keys.length > 0) expand(keys);
+    },
+    [expand],
+  );
+
+  const moveTo = useCallback(
+    async (subject: MoveSubject, folderId: string | null) => {
+      const target =
+        folderId === null
+          ? "the top level"
+          : quoted(layoutRef.current.folders.find((folder) => folder.id === folderId)?.name ?? "");
+      const op: LayoutOp =
+        subject.kind === "folder"
+          ? { type: "moveFolder", folderId: subject.id, parentId: folderId }
+          : { type: "placeProject", projectKey: subject.key, folderId };
+      const ok = await runLayout(op, {
+        message: `Moved ${quoted(subject.name)} to ${target}`,
+        undo: true,
+      });
+      if (!ok) return;
+      reveal(folderId);
+      pendingFocus.current =
+        subject.kind === "folder" ? rowKey("folder", subject.id) : rowKey("project", subject.key);
+    },
+    [runLayout, reveal],
+  );
+
+  const moveSubjectOf = useCallback(
+    (subject: DragSubject): MoveSubject | null => {
+      if (subject.kind === "folder") {
+        const folder = layoutRef.current.folders.find((item) => item.id === subject.id);
+        return folder ? { kind: "folder", id: folder.id, name: folder.name } : null;
+      }
+      const project = entities.projects.find((item) => item.key === subject.key);
+      return project
+        ? { kind: "project", key: project.key, name: project.name, folderId: subject.folderId }
+        : null;
+    },
+    [entities.projects],
+  );
+
+  // ---------------------------------------------------------------- workspace actions
+
+  const workspaceAction = useCallback(
+    async (
+      workspaceKey: string,
+      failure: string,
+      act: (handle: ReturnType<typeof paseo.workspaces.ref>) => Promise<unknown>,
+    ) => {
+      const ref = entities.workspaceRefs.get(workspaceKey);
+      if (!ref) return;
+      try {
+        await act(paseo.workspaces.ref(ref));
+      } catch (error) {
+        show({ message: `${failure}: ${message(error)}`, error: true });
+      }
+    },
+    [entities.workspaceRefs, paseo, show],
+  );
+
+  // ---------------------------------------------------------------- menus
+
+  const menuRef = useRef(menu);
+  menuRef.current = menu;
+
+  /** Keyboard users get focus back on the row once its menu goes away. */
+  const refocus = useCallback(
+    (key: string) => {
+      setTimeout(() => focusRow(key), 0);
+    },
+    [focusRow],
+  );
+
+  const closeMenu = useCallback(() => {
+    const current = menuRef.current;
+    if (!current) return;
+    dismissed.current = { key: current.key, at: Date.now() };
+    setMenu(null);
+    if (current.keyboard) refocus(current.key);
+  }, [refocus]);
+  const pickerRef = useRef(picker);
+  pickerRef.current = picker;
+  const closePicker = useCallback(() => {
+    const current = pickerRef.current;
+    if (!current) return;
+    setPicker(null);
+    if (keyboardRef.current)
+      refocus(
+        current.subject.kind === "folder"
+          ? rowKey("folder", current.subject.id)
+          : rowKey("project", current.subject.key),
+      );
+  }, [refocus]);
+
+  const toLocal = useCallback((place: (origin: { x: number; y: number }) => void) => {
+    const node = root.current;
+    if (!node) return;
+    node.measureInWindow((x, y) => place({ x, y }));
+  }, []);
+
+  const rowAnchor = useCallback(
+    (key: string, place: (anchor: Anchor) => void, offset = { x: 32, y: 0 }) => {
+      const node = nodes.current.get(key);
+      if (!node) {
+        place({ kind: "point", x: 40, y: 40 });
+        return;
+      }
+      node.measureInWindow((x, y, _width, height) =>
+        toLocal((origin) =>
+          place({ kind: "point", x: x - origin.x + offset.x, y: y - origin.y + height + offset.y }),
+        ),
+      );
+    },
+    [toLocal],
+  );
+
+  const openMenuForKeyboard = useCallback(
+    (row: NodeRow) => {
+      keyboardMenuAt.current = Date.now();
+      setPicker(null);
+      if (compact) {
+        setMenu({ key: row.key, anchor: null, keyboard: true });
+        return;
+      }
+      rowAnchor(row.key, (anchor) => setMenu({ key: row.key, anchor, keyboard: true }));
+    },
+    [compact, rowAnchor],
+  );
+
+  const openPicker = useCallback(
+    (row: NodeRow) => {
+      let subject: MoveSubject;
+      if (row.kind === "folder") subject = { kind: "folder", id: row.node.id, name: row.node.name };
+      else if (row.kind === "project")
+        subject = {
+          kind: "project",
+          key: row.node.projectKey,
+          name: row.node.name,
+          folderId: row.node.folderId,
+        };
+      else return;
+      if (compact) {
+        setPicker({ subject, anchor: null });
+        return;
+      }
+      rowAnchor(row.key, (anchor) => setPicker({ subject, anchor }), { x: 36, y: 2 });
+    },
+    [compact, rowAnchor],
+  );
+
+  const select = useCallback(
+    (row: NodeRow, action: MenuAction) => {
+      const opened = menuRef.current;
+      setMenu(null);
+      const opensEditor = action === "rename" || action === "move" || action === "newSubfolder";
+      if (opened?.keyboard && !opensEditor) refocus(row.key);
+      switch (row.kind) {
+        case "folder": {
+          const folder = row.node;
+          if (action === "newSubfolder") {
+            reveal(folder.id);
+            setEdit({ kind: "new", parentId: folder.id });
+          } else if (action === "rename")
+            setEdit({ kind: "folder", key: row.key, folderId: folder.id, initial: folder.name });
+          else if (action === "move") openPicker(row);
+          else if (action === "pin")
+            void runLayout({ type: "pinFolder", folderId: folder.id, pinned: !folder.pinned });
+          else if (action === "delete") {
+            const parent = parentFolderName(layoutRef.current, folder.id);
+            const target = parent === TOP_LEVEL ? "the top level" : quoted(parent);
+            const contents = folder.children.length > 0 ? ` Contents moved up to ${target}.` : "";
+            void runLayout(
+              { type: "deleteFolder", folderId: folder.id },
+              { message: `Deleted ${quoted(folder.name)}.${contents}`, undo: true },
+            );
+          }
+          return;
+        }
+        case "project": {
+          const project = row.node;
+          if (action === "newWorkspace") {
+            const ref = entities.projectRefs.get(project.projectKey);
+            if (ref) navigation.openProject(ref);
+          } else if (action === "move") openPicker(row);
+          else if (action === "removeFromFolder")
+            void moveTo(
+              { kind: "project", key: project.projectKey, name: project.name, folderId: project.folderId },
+              null,
+            );
+          return;
+        }
+        case "workspace": {
+          const workspace = row.node;
+          if (action === "rename")
+            setEdit({
+              kind: "workspace",
+              key: row.key,
+              workspaceKey: workspace.workspaceKey,
+              initial: workspace.title,
+            });
+          else if (action === "pin")
+            void workspaceAction(workspace.workspaceKey, "Couldn't change the pin", (handle) =>
+              handle.setPinned(!workspace.pinned),
+            );
+          else if (action === "copyBranch" && workspace.branch) {
+            const branch = workspace.branch;
+            copyText(branch).then(
+              () => show({ message: `Copied ${branch}` }),
+              (error: unknown) =>
+                show({ message: `Couldn't copy the branch: ${message(error)}`, error: true }),
+            );
+          } else if (action === "archive")
+            void workspaceAction(workspace.workspaceKey, "Couldn't archive", (handle) =>
+              handle.archive(),
+            );
+          return;
+        }
+      }
+    },
+    [
+      entities.projectRefs,
+      moveTo,
+      navigation,
+      openPicker,
+      refocus,
+      reveal,
+      runLayout,
+      show,
+      workspaceAction,
+    ],
+  );
+
+  // ---------------------------------------------------------------- inline edits
+
+  const saveEdit = useCallback(
+    async (current: Edit, name: string) => {
+      setEdit(null);
+      if (current.kind === "new") {
+        const id = newFolderId();
+        const ok = await runLayout({ type: "createFolder", id, name, parentId: current.parentId });
+        if (ok) pendingFocus.current = rowKey("folder", id);
+      } else if (current.kind === "folder") {
+        await runLayout({ type: "renameFolder", folderId: current.folderId, name });
+        pendingFocus.current = current.key;
+      } else {
+        await workspaceAction(current.workspaceKey, "Couldn't rename", (handle) =>
+          handle.setTitle(name),
+        );
+        pendingFocus.current = current.key;
+      }
+    },
+    [runLayout, workspaceAction],
+  );
+
+  const cancelEdit = useCallback(() => {
+    setEdit((current) => {
+      if (current && current.kind !== "new") pendingFocus.current = current.key;
+      else if (current?.parentId) pendingFocus.current = rowKey("folder", current.parentId);
+      return null;
+    });
+  }, []);
+
+  // ---------------------------------------------------------------- keyboard
+
+  const onKey = useCallback(
+    (event: KeyInput) => {
+      if (edit || menu || picker) return;
+      const key = focusedKey;
+      const row = key ? rowByKey.get(key) : undefined;
+      if (NAV_KEYS.has(event.key)) {
+        event.preventDefault();
+        setKeyboardActive(true);
+        const action = navigate(nodeRows, key, event.key as NavKey);
+        if (action?.type === "focus") focusRow(action.key);
+        else if (action?.type === "toggle") setExpanded(action.key, action.expanded);
+        return;
+      }
+      if (!row) return;
+      if (event.key === "F2" && editable && row.kind !== "project") {
+        event.preventDefault();
+        select(row, "rename");
+      } else if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+        event.preventDefault();
+        setKeyboardActive(true);
+        openMenuForKeyboard(row);
+      }
+    },
+    [edit, menu, picker, focusedKey, rowByKey, nodeRows, focusRow, setExpanded, editable, select, openMenuForKeyboard],
+  );
+
+  // ---------------------------------------------------------------- row environment
+
+  const handlers = {
+    press(row: NodeRow) {
+      setKeyboardActive(false);
+      setFocusedKey(row.key);
+      if (row.kind === "workspace") {
+        const ref = entities.workspaceRefs.get(row.node.workspaceKey);
+        if (ref) navigation.openWorkspace(ref);
+      } else setExpanded(row.key, !row.expanded);
+    },
+    toggle(row: NodeRow) {
+      setFocusedKey(row.key);
+      setExpanded(row.key, !row.expanded);
+    },
+    longPress(row: NodeRow) {
+      setMenu({ key: row.key, anchor: null, keyboard: false });
+    },
+    openMenuAtPoint(row: NodeRow, point: ContextMenuPoint) {
+      if (compact) return;
+      if (point.keyboard) {
+        if (Date.now() - keyboardMenuAt.current < 400) return;
+        openMenuForKeyboard(row);
+        return;
+      }
+      setPicker(null);
+      setFocusedKey(row.key);
+      toLocal((origin) =>
+        setMenu({
+          key: row.key,
+          anchor: { kind: "point", x: point.x - origin.x, y: point.y - origin.y },
+          keyboard: false,
+        }),
+      );
+    },
+    openMenuFromButton(row: NodeRow, button: View | null) {
+      const last = dismissed.current;
+      // The press that closed this row's menu shouldn't reopen it.
+      if (last && last.key === row.key && Date.now() - last.at < 300) return;
+      setPicker(null);
+      setFocusedKey(row.key);
+      if (compact || !button) {
+        setMenu({ key: row.key, anchor: null, keyboard: false });
+        return;
+      }
+      button.measureInWindow((x, y, width, height) =>
+        toLocal((origin) =>
+          setMenu({
+            key: row.key,
+            anchor: { kind: "rect", x: x - origin.x, y: y - origin.y, width, height },
+            keyboard: false,
+          }),
+        ),
+      );
+    },
+    focused(key: string) {
+      setFocusedKey(key);
+    },
+    register(key: string, node: View | null) {
+      if (node) nodes.current.set(key, node);
+      else nodes.current.delete(key);
+    },
+    dragStart(subject: DragSubject, key: string) {
+      dragRef.current = { subject, key };
+      setDrag({ subject, key });
+      setMenu(null);
+      setPicker(null);
+    },
+    dragEnd() {
+      dragRef.current = null;
+      setDrag(null);
+      setDropTarget(null);
+    },
+    dropVerdict(folderId: string | null): DropVerdict | null {
+      const current = dragRef.current;
+      return current ? dropVerdict(layoutRef.current, current.subject, folderId) : null;
+    },
+    dropOver(target: string, verdict: DropVerdict) {
+      setDropTarget((current) =>
+        current?.target === target && current.verdict === verdict ? current : { target, verdict },
+      );
+    },
+    dropLeave(target: string) {
+      setDropTarget((current) => (current?.target === target ? null : current));
+    },
+    drop(folderId: string | null) {
+      const current = dragRef.current;
+      handlers.dragEnd();
+      if (!current || dropVerdict(layoutRef.current, current.subject, folderId) !== "ok") return;
+      const subject = moveSubjectOf(current.subject);
+      if (subject) void moveTo(subject, folderId);
+    },
+  };
+  const latest = useRef(handlers);
+  latest.current = handlers;
+
+  const environment = useMemo<RowEnvironment>(
+    () => ({
+      theme,
+      compact,
+      dragEnabled,
+      press: (row) => latest.current.press(row),
+      toggle: (row) => latest.current.toggle(row),
+      longPress: (row) => latest.current.longPress(row),
+      openMenuAtPoint: (row, point) => latest.current.openMenuAtPoint(row, point),
+      openMenuFromButton: (row, button) => latest.current.openMenuFromButton(row, button),
+      focused: (key) => latest.current.focused(key),
+      register: (key, node) => latest.current.register(key, node),
+      dragStart: (subject, key) => latest.current.dragStart(subject, key),
+      dragEnd: () => latest.current.dragEnd(),
+      dropVerdict: (folderId) => latest.current.dropVerdict(folderId),
+      dropOver: (target, verdict) => latest.current.dropOver(target, verdict),
+      dropLeave: (target) => latest.current.dropLeave(target),
+      drop: (folderId) => latest.current.drop(folderId),
+    }),
+    [theme, compact, dragEnabled],
+  );
+
+  // The toolbar and the space below the tree take drops for the top level.
+  useEffect(() => {
+    if (!dragEnabled) return;
+    const cleanups = [
+      [toolbar.current, TOOLBAR],
+      [endArea.current, END],
+    ].map(([node, target]) =>
+      attachDropTarget(node, {
+        verdict: () => environment.dropVerdict(null),
+        onOver: (verdict) => environment.dropOver(target as string, verdict),
+        onLeave: () => environment.dropLeave(target as string),
+        onDrop: () => environment.drop(null),
+      }),
+    );
+    return () => {
+      for (const cleanup of cleanups) cleanup();
+    };
+  }, [dragEnabled, environment]);
+
+  // ---------------------------------------------------------------- render
+
+  const muted = theme.colors.foregroundMuted;
+  const tabbableKey =
+    (focusedKey && rowByKey.has(focusedKey) ? focusedKey : null) ??
+    (selectedKey && rowByKey.has(selectedKey) ? selectedKey : null) ??
+    nodeRows[0]?.key ??
+    null;
+  const dropOn = (target: string) =>
+    dropTarget?.target === target && dropTarget.verdict !== "noop" ? dropTarget.verdict : null;
+  const dropBorder = (verdict: DropVerdict | null) =>
+    verdict === "ok"
+      ? theme.colors.accent
+      : verdict === "bad"
+        ? theme.colors.statusDanger
+        : drag
+          ? theme.colors.border
+          : "transparent";
+
+  const newFolderRow = (depth: number) =>
+    edit?.kind === "new" ? (
+      <View
+        key="new-folder"
+        style={{
+          flexDirection: "row",
+          alignItems: "flex-start",
+          minHeight: compact ? 40 : 28,
+          paddingVertical: compact ? 10 : 6,
+          paddingLeft: 12 + depth * INDENT + 14,
+          paddingRight: 12,
+        }}
+      >
+        <View style={{ width: 14, height: 16, marginRight: 8, alignItems: "center", justifyContent: "center" }}>
+          <Icon name="Folder" size={14} color={muted} />
+        </View>
+        <InlineName
+          initial=""
+          placeholder="New folder name"
+          theme={theme}
+          onSave={(name) => void saveEdit(edit, name)}
+          onCancel={cancelEdit}
+        />
+      </View>
+    ) : null;
+
+  const renderedRows: ReactNode[] = [];
+  if (edit?.kind === "new" && edit.parentId === null) renderedRows.push(newFolderRow(0));
+  for (const row of rows) {
+    if (row.kind === "empty") {
+      const editingInside =
+        edit?.kind === "new" && edit.parentId !== null && row.parentKey === rowKey("folder", edit.parentId);
+      if (!editingInside)
+        renderedRows.push(<EmptyRow key={row.key} depth={row.depth} label={row.label} theme={theme} />);
+      continue;
+    }
+    const editing = edit && edit.kind !== "new" && edit.key === row.key ? edit : null;
+    renderedRows.push(
+      <Row
+        key={row.key}
+        row={row}
+        selected={row.key === selectedKey}
+        focused={keyboardActive && row.key === focusedKey}
+        tabbable={row.key === tabbableKey}
+        menuOpen={menu?.key === row.key}
+        dragging={drag?.key === row.key}
+        drop={dropOn(row.key)}
+        editor={
+          editing ? (
+            <InlineName
+              initial={editing.initial}
+              placeholder={editing.kind === "folder" ? "Folder name" : "Workspace name"}
+              theme={theme}
+              onSave={(name) => void saveEdit(editing, name)}
+              onCancel={cancelEdit}
+            />
+          ) : undefined
+        }
+      />,
+    );
+    if (edit?.kind === "new" && row.kind === "folder" && edit.parentId === row.node.id && row.expanded)
+      renderedRows.push(newFolderRow(row.depth + 1));
+  }
+
+  const menuRow = menu ? rowByKey.get(menu.key) : undefined;
+  const menuEntries = menuRow
+    ? menuFor(
+        menuRow.kind === "folder"
+          ? {
+              kind: "folder",
+              pinned: menuRow.node.pinned,
+              parentName: parentFolderName(layout, menuRow.node.id),
+            }
+          : menuRow.kind === "project"
+            ? { kind: "project", placed: menuRow.node.folderId !== null }
+            : { kind: "workspace", pinned: menuRow.node.pinned, branch: menuRow.node.branch },
+      ).filter(
+        (entry) =>
+          editable ||
+          entry.type === "separator" ||
+          !(menuRow.kind === "project" && (entry.id === "move" || entry.id === "removeFromFolder")),
+      )
+    : [];
+  const menuList =
+    menuRow ? (
+      <MenuList
+        title={compact ? null : rowName(menuRow)}
+        entries={menuEntries}
+        theme={theme}
+        compact={compact}
+        autoFocus={menu?.keyboard ?? false}
+        onSelect={(action) => select(menuRow, action)}
+        onClose={closeMenu}
+      />
+    ) : null;
+
+  const pickerSubject = picker?.subject;
+  const pickerList = pickerSubject ? (
+    <FolderPickerList
+      title={compact ? null : `Move ${quoted(pickerSubject.name)} to…`}
+      options={folderOptions(
+        layout,
+        pickerSubject.kind === "folder"
+          ? {
+              current: layout.folders.find((folder) => folder.id === pickerSubject.id)?.parentId ?? null,
+              exclude: pickerSubject.id,
+            }
+          : { current: pickerSubject.folderId },
+      )}
+      footer={
+        pickerSubject.kind === "folder"
+          ? `${quoted(pickerSubject.name)} and its subfolders are hidden: a folder can't move into itself.`
+          : null
+      }
+      theme={theme}
+      compact={compact}
+      onSelect={(folderId) => {
+        setPicker(null);
+        void moveTo(pickerSubject, folderId);
+      }}
+      onClose={closePicker}
+    />
+  ) : null;
+
+  const banner =
+    settings.status === "invalid" || settings.status === "error" ? (
+      <View
+        style={{
+          margin: 8,
+          padding: 10,
+          gap: 8,
+          borderRadius: 8,
+          borderWidth: 1,
+          borderColor: theme.colors.statusDanger,
+          backgroundColor: theme.colors.surface1,
+        }}
+      >
+        <Text style={{ color: theme.colors.foreground, fontSize: 12, lineHeight: 16 }}>
+          {settings.status === "invalid"
+            ? `Saved folders are invalid: ${settings.error}`
+            : `Couldn't load folders: ${settings.error}`}
+        </Text>
+        <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+          {settings.status === "error" ? (
+            <BannerButton label="Retry" theme={theme} onPress={() => void settings.reload()} />
+          ) : confirmReset ? (
+            <>
+              <BannerButton
+                label="Delete all folders"
+                danger
+                theme={theme}
+                onPress={() => {
+                  setConfirmReset(false);
+                  void settings.reset();
+                }}
+              />
+              <BannerButton label="Cancel" theme={theme} onPress={() => setConfirmReset(false)} />
+            </>
+          ) : (
+            <BannerButton label="Reset folders…" theme={theme} onPress={() => setConfirmReset(true)} />
+          )}
+        </View>
+      </View>
+    ) : null;
+
+  const toolbarDrop = dropOn(TOOLBAR);
+  return (
+    <View
+      ref={root}
+      collapsable={false}
+      onLayout={(event) => {
+        const { width, height } = event.nativeEvent.layout;
+        setSize((current) =>
+          current.width === width && current.height === height ? current : { width, height },
+        );
+      }}
+      style={{ flex: 1, minHeight: 0 }}
+    >
+      <View
+        ref={toolbar}
+        collapsable={false}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          height: compact ? 40 : 32,
+          marginTop: 4,
+          marginHorizontal: 4,
+          paddingLeft: 12,
+          paddingRight: 4,
+          borderRadius: 6,
+          borderWidth: 1,
+          borderColor: dropBorder(toolbarDrop),
+          backgroundColor: toolbarDrop === "ok" ? theme.colors.surface2 : undefined,
+        }}
+      >
+        {drag ? (
+          <View style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 }}>
+            <Icon name="ArrowUpFromLine" size={12} color={muted} />
+            <Text selectable={false} style={{ color: muted, fontSize: 11 }}>
+              Move to top level
+            </Text>
+          </View>
+        ) : (
+          <>
+            <Text selectable={false} style={{ color: muted, fontSize: 11 }}>
+              Folders
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="New folder"
+              disabled={!editable}
+              onPress={() => setEdit({ kind: "new", parentId: null })}
+              style={(state) => ({
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                height: compact ? 32 : 24,
+                paddingHorizontal: 8,
+                borderRadius: 6,
+                opacity: editable ? 1 : 0.5,
+                backgroundColor:
+                  (state as { hovered?: boolean }).hovered || state.pressed
+                    ? theme.colors.surface1
+                    : undefined,
+              })}
+            >
+              <Icon name="FolderPlus" size={13} color={muted} />
+              <Text selectable={false} style={{ color: muted, fontSize: 11 }}>
+                New folder
+              </Text>
+            </Pressable>
+          </>
+        )}
+      </View>
+      {banner}
+      {settings.status === "loading" || !viewReady ? (
+        <Loading />
+      ) : (
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ flexGrow: 1, paddingTop: 2, paddingHorizontal: 4, paddingBottom: 8 }}
+          scrollEventThrottle={16}
+          onScroll={() => {
+            if (menu) closeMenu();
+            if (picker && !compact) closePicker();
+          }}
+          keyboardShouldPersistTaps="handled"
+        >
+          <RowContext.Provider value={environment}>
+            <View {...(isWeb && !compact ? keyDownProps(onKey) : {})} accessibilityLabel="Folders and projects">
+              {renderedRows}
+            </View>
+          </RowContext.Provider>
+          <View
+            ref={endArea}
+            collapsable={false}
+            style={{
+              flexGrow: 1,
+              minHeight: 32,
+              marginTop: drag ? 4 : 0,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: dropBorder(dropOn(END)),
+              backgroundColor: dropOn(END) === "ok" ? theme.colors.surface2 : undefined,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            {drag ? (
+              <Text selectable={false} style={{ color: muted, fontSize: 11 }}>
+                Top level
+              </Text>
+            ) : null}
+          </View>
+        </ScrollView>
+      )}
+      {toast ? <Toast toast={toast} theme={theme} onHide={hide} /> : null}
+      {menu && menuRow && menuList ? (
+        compact || !menu.anchor ? (
+          <Sheet title={rowName(menuRow)} onClose={closeMenu}>
+            {menuList}
+          </Sheet>
+        ) : (
+          <Popover
+            anchor={menu.anchor}
+            bounds={size}
+            theme={theme}
+            label={`Actions for ${rowName(menuRow)}`}
+            onClose={closeMenu}
+          >
+            {menuList}
+          </Popover>
+        )
+      ) : null}
+      {picker && pickerList ? (
+        compact || !picker.anchor ? (
+          <Sheet title={`Move ${quoted(picker.subject.name)} to…`} onClose={closePicker}>
+            {pickerList}
+          </Sheet>
+        ) : (
+          <Popover
+            anchor={picker.anchor}
+            bounds={size}
+            theme={theme}
+            width={260}
+            label="Move to"
+            onClose={closePicker}
+          >
+            {pickerList}
+          </Popover>
+        )
+      ) : null}
+    </View>
+  );
+}
+
+function BannerButton({
+  label,
+  danger,
+  theme,
+  onPress,
+}: {
+  label: string;
+  danger?: boolean;
+  theme: PluginSidebarViewProps["theme"];
+  onPress(): void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={{
+        paddingHorizontal: 10,
+        paddingVertical: Platform.OS === "web" ? 4 : 8,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: danger ? theme.colors.statusDanger : theme.colors.border,
+      }}
+    >
+      <Text style={{ color: danger ? theme.colors.statusDanger : theme.colors.foreground, fontSize: 12 }}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
