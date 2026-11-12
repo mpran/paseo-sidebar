@@ -9,6 +9,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { type Confirmation, archiveConfirmation, deleteFolderConfirmation } from "../shared/confirm";
 import { type DragSubject, dropVerdict } from "../shared/drop";
 import type { Size } from "../shared/geometry";
 import { type NavKey, focusFromKeyboard, navigate } from "../shared/keyboard";
@@ -20,12 +21,14 @@ import {
   TOP_LEVEL,
   type TreeRow,
   buildTree,
+  directContents,
   flattenTree,
   folderOptions,
   parentFolderName,
   rowKey,
   staleOpen,
 } from "../shared/tree";
+import { ConfirmDialog } from "./confirm";
 import { InlineName } from "./inline-name";
 import { type Anchor, FolderPickerList, MenuList, Popover, Sheet } from "./menu";
 import { EmptyRow, INDENT, Row, RowContext, type RowEnvironment, rowName } from "./rows";
@@ -56,6 +59,16 @@ type Edit =
   | { kind: "folder"; key: string; folderId: string; initial: string }
   | { kind: "workspace"; key: string; workspaceKey: string; initial: string }
   | { kind: "new"; parentId: string | null };
+
+interface PendingConfirm {
+  confirmation: Confirmation;
+  /** The row the menu was for; keyboard users get focus back on it after Cancel. */
+  key: string;
+  keyboard: boolean;
+  /** Where keyboard focus goes after confirming, when the row itself goes away. */
+  focusAfter: string | null;
+  run(): void;
+}
 
 const NAV_KEYS = new Set<string>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
 const SHEET_CLOSE_MS = 350;
@@ -171,6 +184,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   );
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
 
   const root = useRef<View | null>(null);
   const toolbar = useRef<View | null>(null);
@@ -424,7 +438,14 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     (row: NodeRow, action: MenuAction) => {
       const opened = menuRef.current;
       setMenu(null);
-      const opensEditor = action === "rename" || action === "move" || action === "newSubfolder";
+      // These move focus to a field, picker or dialog of their own.
+      const opensEditor =
+        action === "rename" ||
+        action === "move" ||
+        action === "newSubfolder" ||
+        action === "delete" ||
+        action === "archive";
+      const keyboard = opened?.keyboard ?? false;
       if (opened?.keyboard && !opensEditor) refocus(row.key);
       // On touch the menu is a sheet; let it finish closing before a field takes focus or the
       // next sheet presents.
@@ -446,12 +467,24 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           else if (action === "pin")
             void runLayout({ type: "pinFolder", folderId: folder.id, pinned: !folder.pinned });
           else if (action === "delete") {
-            const parent = parentFolderName(layoutRef.current, folder.id);
-            const target = parent === TOP_LEVEL ? "the top level" : quoted(parent);
-            const contents = folder.children.length > 0 ? ` Contents moved up to ${target}.` : "";
-            void runLayout(
-              { type: "deleteFolder", folderId: folder.id },
-              { message: `Deleted ${quoted(folder.name)}.${contents}`, undo: true },
+            const parentName = parentFolderName(layoutRef.current, folder.id);
+            // The row may be filtered by search; count what the folder really holds.
+            const counts = directContents(treeRef.current, folder.id);
+            const target = parentName === TOP_LEVEL ? "the top level" : quoted(parentName);
+            const contents =
+              counts.subfolders + counts.projects > 0 ? ` Contents moved up to ${target}.` : "";
+            next(() =>
+              setConfirm({
+                confirmation: deleteFolderConfirmation({ name: folder.name, ...counts, parentName }),
+                key: row.key,
+                keyboard,
+                focusAfter: folder.parentId === null ? null : rowKey("folder", folder.parentId),
+                run: () =>
+                  void runLayout(
+                    { type: "deleteFolder", folderId: folder.id },
+                    { message: `Deleted ${quoted(folder.name)}.${contents}`, undo: true },
+                  ),
+              }),
             );
           }
           return;
@@ -492,11 +525,20 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                 show({ message: `Couldn't copy the branch: ${message(error)}`, error: true }),
             );
           } else if (action === "archive")
-            void workspaceAction(workspace.workspaceKey, "Couldn't archive", async (handle) => {
-              // archive() reports a refusal in `error` instead of throwing.
-              const result = await handle.archive();
-              if (result.error) throw new Error(result.error);
-            });
+            next(() =>
+              setConfirm({
+                confirmation: archiveConfirmation(workspace.title),
+                key: row.key,
+                keyboard,
+                focusAfter: row.parentKey,
+                run: () =>
+                  void workspaceAction(workspace.workspaceKey, "Couldn't archive", async (handle) => {
+                    // archive() reports a refusal in `error` instead of throwing.
+                    const result = await handle.archive();
+                    if (result.error) throw new Error(result.error);
+                  }),
+              }),
+            );
           return;
         }
       }
@@ -513,6 +555,21 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       show,
       workspaceAction,
     ],
+  );
+
+  const confirmRef = useRef(confirm);
+  confirmRef.current = confirm;
+  const closeConfirm = useCallback(
+    (confirmed: boolean) => {
+      const current = confirmRef.current;
+      if (!current) return;
+      setConfirm(null);
+      if (confirmed) current.run();
+      if (!current.keyboard) return;
+      if (!confirmed) refocus(current.key);
+      else if (current.focusAfter !== null) focusSoon(current.focusAfter);
+    },
+    [refocus, focusSoon],
   );
 
   // ---------------------------------------------------------------- inline edits
@@ -560,7 +617,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   const onKey = useCallback(
     (event: KeyInput) => {
-      if (edit || menu || picker) return;
+      if (edit || menu || picker || confirm) return;
       const key = focusedKey;
       const row = key ? rowByKey.get(key) : undefined;
       if (event.key === "ArrowUp" && key !== null && key === nodeRows[0]?.key) {
@@ -590,6 +647,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       edit,
       menu,
       picker,
+      confirm,
       focusedKey,
       rowByKey,
       nodeRows,
@@ -1162,6 +1220,15 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             {menuList}
           </Popover>
         )
+      ) : null}
+      {confirm ? (
+        <ConfirmDialog
+          confirmation={confirm.confirmation}
+          theme={theme}
+          touch={touch}
+          onConfirm={() => closeConfirm(true)}
+          onCancel={() => closeConfirm(false)}
+        />
       ) : null}
       {picker && pickerList ? (
         touch || !picker.anchor ? (
