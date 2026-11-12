@@ -55,6 +55,8 @@ export interface ProjectNode {
   workspaces: WorkspaceNode[];
   workspaceCount: number;
   status: Indicator | null;
+  /** Focus, Display → Hide: how many of its workspaces moved to the sections above. */
+  shownAbove?: number;
 }
 
 export interface WorkspaceNode {
@@ -72,6 +74,24 @@ export interface WorkspaceNode {
   workers: WorkspaceNode[];
   /** Most urgent indicator among nested workers, excluding this workspace. */
   workersStatus: Indicator | null;
+  /** Set on rows outside the folder tree: Focus sections and All open groups. */
+  detail?: WorkspaceDetail;
+  /** Focus, Display → Dim: the row is also listed in a section above. */
+  dim?: boolean;
+}
+
+export interface WorkspaceDetail {
+  /** Replaces the branch line: "Fivetro › WarehouseNow › docksnap"; null keeps the branch. */
+  context: string | null;
+  /** Shown after the title in Compact density. */
+  inline: string | null;
+  /** Epoch ms the right-aligned relative time counts from. */
+  since: number | null;
+  sinceKind: "status" | "activity";
+  /** The coordinator's title for a worker listed flat (↳), else null. */
+  workerOf: string | null;
+  /** The section already says Pinned. */
+  hidePin: boolean;
 }
 
 export type TreeNode = FolderNode | ProjectNode | WorkspaceNode;
