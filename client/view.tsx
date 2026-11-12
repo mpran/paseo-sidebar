@@ -7,7 +7,7 @@ import { type DragSubject, dropVerdict } from "../shared/drop";
 import type { Size } from "../shared/geometry";
 import { type NavKey, navigate } from "../shared/keyboard";
 import { EMPTY_LAYOUT, type Layout } from "../shared/layout";
-import { type MenuAction, menuFor } from "../shared/menu-items";
+import { type MenuAction, menuFor, touchMenus } from "../shared/menu-items";
 import { type LayoutOp, newFolderId } from "../shared/ops";
 import {
   TOP_LEVEL,
@@ -62,6 +62,7 @@ function quoted(name: string): string {
 
 export function FoldersView({ theme, layout: host, active, navigation }: PluginSidebarViewProps) {
   const compact = host.compact;
+  const touch = touchMenus(compact, Platform.OS);
   const paseo = usePaseo();
   const entities = useEntities();
   const { settings, run } = useLayout(entities.liveProjectKeys);
@@ -298,13 +299,13 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     (row: NodeRow) => {
       keyboardMenuAt.current = Date.now();
       setPicker(null);
-      if (compact) {
+      if (touch) {
         setMenu({ key: row.key, anchor: null, keyboard: true });
         return;
       }
       rowAnchor(row.key, (anchor) => setMenu({ key: row.key, anchor, keyboard: true }));
     },
-    [compact, rowAnchor],
+    [touch, rowAnchor],
   );
 
   const openPicker = useCallback(
@@ -319,13 +320,13 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           folderId: row.node.folderId,
         };
       else return;
-      if (compact) {
+      if (touch) {
         setPicker({ subject, anchor: null });
         return;
       }
       rowAnchor(row.key, (anchor) => setPicker({ subject, anchor }), { x: 36, y: 2 });
     },
-    [compact, rowAnchor],
+    [touch, rowAnchor],
   );
 
   const select = useCallback(
@@ -337,7 +338,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       // On touch the menu is a sheet; let it finish closing before a field takes focus or the
       // next sheet presents.
       const next = (start: () => void) => {
-        if (compact) setTimeout(start, SHEET_CLOSE_MS);
+        if (touch) setTimeout(start, SHEET_CLOSE_MS);
         else start();
       };
       switch (row.kind) {
@@ -408,7 +409,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       }
     },
     [
-      compact,
+      touch,
       entities.projectRefs,
       moveTo,
       navigation,
@@ -524,7 +525,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       if (last && last.key === row.key && Date.now() - last.at < 300) return;
       setPicker(null);
       setFocusedKey(row.key);
-      if (compact || !button) {
+      if (touch || !button) {
         setMenu({ key: row.key, anchor: null, keyboard: false });
         return;
       }
@@ -586,6 +587,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     () => ({
       theme,
       compact,
+      touch,
       dragEnabled,
       press: (row) => latest.current.press(row),
       toggle: (row) => latest.current.toggle(row),
@@ -602,7 +604,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       dropLeave: (target) => latest.current.dropLeave(target),
       drop: (folderId) => latest.current.drop(folderId),
     }),
-    [theme, compact, dragEnabled],
+    [theme, compact, touch, dragEnabled],
   );
 
   // The toolbar and the space below the tree take drops for the top level.
@@ -736,10 +738,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const menuList =
     menuRow ? (
       <MenuList
-        title={compact ? null : rowName(menuRow)}
+        title={touch ? null : rowName(menuRow)}
         entries={menuEntries}
         theme={theme}
-        compact={compact}
+        compact={touch}
         autoFocus={menu?.keyboard ?? false}
         onSelect={(action) => select(menuRow, action)}
         onClose={closeMenu}
@@ -749,7 +751,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const pickerSubject = picker?.subject;
   const pickerList = pickerSubject ? (
     <FolderPickerList
-      title={compact ? null : `Move ${quoted(pickerSubject.name)} to…`}
+      title={touch ? null : `Move ${quoted(pickerSubject.name)} to…`}
       options={folderOptions(
         layout,
         pickerSubject.kind === "folder"
@@ -765,7 +767,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           : null
       }
       theme={theme}
-      compact={compact}
+      compact={touch}
       onSelect={(folderId) => {
         setPicker(null);
         void moveTo(pickerSubject, folderId);
@@ -896,7 +898,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           scrollEventThrottle={16}
           onScroll={() => {
             if (menu) closeMenu();
-            if (picker && !compact) closePicker();
+            if (picker && !touch) closePicker();
           }}
           keyboardShouldPersistTaps="handled"
         >
@@ -930,7 +932,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       )}
       {toast ? <Toast toast={toast} theme={theme} onHide={hide} /> : null}
       {menu && menuRow && menuList ? (
-        compact || !menu.anchor ? (
+        touch || !menu.anchor ? (
           <Sheet title={rowName(menuRow)} onClose={closeMenu}>
             {menuList}
           </Sheet>
@@ -947,7 +949,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         )
       ) : null}
       {picker && pickerList ? (
-        compact || !picker.anchor ? (
+        touch || !picker.anchor ? (
           <Sheet title={`Move ${quoted(picker.subject.name)} to…`} onClose={closePicker}>
             {pickerList}
           </Sheet>

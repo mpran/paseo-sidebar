@@ -83,3 +83,11 @@ export function menuFor(subject: MenuSubject): MenuEntry[] {
     }
   }
 }
+
+/**
+ * Touch menus: ⋯ always visible, long-press opens the menu, menus and pickers open as sheets.
+ * On for the compact layout and for every native device, including tablets that aren't compact.
+ */
+export function touchMenus(compact: boolean, os: string): boolean {
+  return compact || os !== "web";
+}

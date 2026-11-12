@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type MenuEntry, menuFor } from "../shared/menu-items";
+import { type MenuEntry, menuFor, touchMenus } from "../shared/menu-items";
 
 const ids = (entries: MenuEntry[]) =>
   entries.map((entry) => (entry.type === "separator" ? "—" : entry.id));
@@ -53,5 +53,21 @@ describe("menuFor", () => {
     expect(menuFor({ kind: "workspace", pinned: true, branch: null })).toContainEqual(
       expect.objectContaining({ id: "pin", label: "Unpin" }),
     );
+  });
+});
+
+describe("touchMenus", () => {
+  it("is on in the compact layout", () => {
+    expect(touchMenus(true, "web")).toBe(true);
+    expect(touchMenus(true, "ios")).toBe(true);
+  });
+
+  it("is on for tablets that aren't compact", () => {
+    expect(touchMenus(false, "ios")).toBe(true);
+    expect(touchMenus(false, "android")).toBe(true);
+  });
+
+  it("is off on desktop web", () => {
+    expect(touchMenus(false, "web")).toBe(false);
   });
 });

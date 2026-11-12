@@ -40,6 +40,8 @@ type NodeRow = Exclude<TreeRow, { kind: "empty" }>;
 export interface RowEnvironment {
   theme: PluginTheme;
   compact: boolean;
+  /** Touch menus: ⋯ always shown, long-press opens the menu. */
+  touch: boolean;
   dragEnabled: boolean;
   press(row: NodeRow): void;
   toggle(row: NodeRow): void;
@@ -293,7 +295,7 @@ export const Row = memo(function Row({
   editor,
 }: RowProps) {
   const env = useRowEnvironment();
-  const { theme, compact } = env;
+  const { theme, compact, touch } = env;
   const [hovered, setHovered] = useState(false);
   const outer = useRef<View | null>(null);
   const button = useRef<View | null>(null);
@@ -332,7 +334,7 @@ export const Row = memo(function Row({
     });
   }, [env, folderId, row.key]);
 
-  const showKebab = !editing && (compact || hovered || focused || menuOpen);
+  const showKebab = !editing && (touch || hovered || focused || menuOpen);
   let background: string | undefined;
   if (drop === "ok") background = theme.colors.surface2;
   else if (selected) background = theme.colors.surface2;
@@ -518,7 +520,7 @@ export const Row = memo(function Row({
         onFocus={() => env.focused(row.key)}
         onBlur={() => env.blurred(row.key)}
         onPress={() => env.press(row)}
-        onLongPress={compact ? () => env.longPress(row) : undefined}
+        onLongPress={touch ? () => env.longPress(row) : undefined}
         onHoverIn={() => setHovered(true)}
         onHoverOut={() => setHovered(false)}
         style={{
