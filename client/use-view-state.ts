@@ -17,7 +17,12 @@ export function useViewState(layout: Layout) {
   latest.current = settings;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const stored = settings.status === "ready" ? settings.values.expanded : undefined;
+  // useSettings parses a new `values` object on every render; the revision tracks its content.
+  const revision = settings.status === "ready" ? settings.revision : null;
+  const stored = useMemo(
+    () => (settings.status === "ready" ? settings.values.expanded : undefined),
+    [settings.status, revision],
+  );
   const expanded = useMemo<ReadonlySet<string>>(
     () => local ?? (stored ? new Set(stored) : defaultExpanded(layout)),
     [local, stored, layout],

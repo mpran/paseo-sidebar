@@ -68,7 +68,12 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const entities = useEntities();
   const { settings, run } = useLayout(entities.liveProjectKeys);
   const editable = settings.status === "ready";
-  const layout: Layout = settings.status === "ready" ? settings.values : EMPTY_LAYOUT;
+  // useSettings parses a new `values` object on every render; the revision tracks its content.
+  const revision = settings.status === "ready" ? settings.revision : null;
+  const layout = useMemo<Layout>(
+    () => (settings.status === "ready" ? settings.values : EMPTY_LAYOUT),
+    [settings.status, revision],
+  );
   const { expanded, setExpanded, expand, ready: viewReady } = useViewState(layout);
   const tree = useMemo(
     () => buildTree(layout, entities.projects, entities.workspaces, entities.agents),
