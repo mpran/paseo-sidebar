@@ -3,7 +3,7 @@ import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { type Rect, type Size, placeAtAnchor, placeAtPoint } from "../shared/geometry";
-import type { MenuAction, MenuEntry } from "../shared/menu-items";
+import type { ChoiceEntry, MenuAction, MenuEntry } from "../shared/menu-items";
 import type { FolderOption } from "../shared/tree";
 import { focusNode, keyDownProps, watchDismiss } from "./web";
 
@@ -116,6 +116,7 @@ function Item({
   hint,
   danger,
   disabled,
+  checked,
   trailing,
   indent = 0,
   compact,
@@ -123,11 +124,14 @@ function Item({
   register,
   onPress,
 }: {
-  icon: string;
+  /** Null keeps the icon's space empty, for unchecked choices. */
+  icon: string | null;
   label: string;
   hint?: string;
   danger?: boolean;
   disabled?: boolean;
+  /** Radio choices: whether this one is selected. */
+  checked?: boolean;
   trailing?: ReactNode;
   indent?: number;
   compact: boolean;
@@ -141,7 +145,7 @@ function Item({
       ref={register}
       accessibilityRole="menuitem"
       accessibilityLabel={hint ? `${label}. ${hint}` : label}
-      accessibilityState={{ disabled: !!disabled }}
+      accessibilityState={{ disabled: !!disabled, ...(checked === undefined ? {} : { checked }) }}
       disabled={disabled}
       onPress={onPress}
       style={(state) => ({
@@ -162,11 +166,21 @@ function Item({
         ...noOutline,
       })}
     >
-      <Icon
-        name={icon}
-        size={14}
-        color={danger ? theme.colors.statusDanger : theme.colors.foregroundMuted}
-      />
+      {icon === null ? (
+        <View style={{ width: 14, height: 14 }} />
+      ) : (
+        <Icon
+          name={icon}
+          size={14}
+          color={
+            danger
+              ? theme.colors.statusDanger
+              : checked
+                ? theme.colors.foreground
+                : theme.colors.foregroundMuted
+          }
+        />
+      )}
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text
           numberOfLines={1}
@@ -275,6 +289,54 @@ export function MenuList({
             theme={theme}
             register={register(position)}
             onPress={() => onSelect(entry.id)}
+          />
+        ),
+      )}
+    </View>
+  );
+}
+
+/** The view switcher and Display menu: headed groups of radio choices. */
+export function ChoiceList({
+  title,
+  entries,
+  theme,
+  compact,
+  autoFocus,
+  onSelect,
+  onClose,
+}: {
+  title: string | null;
+  entries: ChoiceEntry[];
+  theme: PluginTheme;
+  compact: boolean;
+  autoFocus: boolean;
+  onSelect(entry: Extract<ChoiceEntry, { type: "choice" }>): void;
+  onClose(): void;
+}) {
+  const { register, keyProps } = useItemFocus(autoFocus, onClose);
+  return (
+    <View {...keyProps}>
+      {title ? <Header title={title} theme={theme} /> : null}
+      {entries.map((entry, position) =>
+        entry.type === "separator" ? (
+          <View
+            key={`separator-${position}`}
+            style={{ height: 1, marginVertical: 4, marginHorizontal: 2, backgroundColor: theme.colors.border }}
+          />
+        ) : entry.type === "header" ? (
+          <Header key={`header-${position}`} title={entry.label} theme={theme} />
+        ) : (
+          <Item
+            key={`${position}-${entry.label}`}
+            icon={entry.icon}
+            label={entry.label}
+            hint={entry.hint}
+            checked={entry.checked}
+            compact={compact}
+            theme={theme}
+            register={register(position)}
+            onPress={() => onSelect(entry)}
           />
         ),
       )}

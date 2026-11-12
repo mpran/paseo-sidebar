@@ -24,12 +24,15 @@ import type { DragSubject } from "../shared/drop";
 import { highlightSegments } from "../shared/search";
 import { type Indicator, dotStyle } from "../shared/status";
 import type { TreeRow } from "../shared/tree";
+import { type StatusCounts, countEntries, countsSummary, relativeTime } from "../shared/views";
+import { useNow } from "./use-clock";
 import {
   type ContextMenuPoint,
   type DropVerdict,
   attachDragSource,
   attachDropTarget,
   contextMenuProps,
+  setTooltip,
 } from "./web";
 
 export const INDENT = 14;
@@ -43,6 +46,8 @@ export interface RowEnvironment {
   compact: boolean;
   /** Touch menus: ⋯ always shown, long-press opens the menu. */
   touch: boolean;
+  /** Display → Compact on a desktop layout: one-line workspace rows. */
+  dense: boolean;
   dragEnabled: boolean;
   press(row: NodeRow): void;
   toggle(row: NodeRow): void;
@@ -289,14 +294,26 @@ export interface RowProps {
   highlight: readonly string[] | null;
   /** Agent titles shown under a workspace that matches only through its agents. */
   agentLines: readonly string[] | null;
+  /** Display → Counts: per-status counts on a collapsed folder or project, else null. */
+  counts: StatusCounts | null;
+  /** Briefly marks the row Show in folders revealed. */
+  flash: boolean;
 }
 
 function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
-function accessibleLabel(row: NodeRow, agentLines: readonly string[] | null): string {
-  const status = row.aggregate ? `, ${row.aggregate.replace("_", " ")} inside` : "";
+function accessibleLabel(
+  row: NodeRow,
+  agentLines: readonly string[] | null,
+  counts: StatusCounts | null,
+): string {
+  const status = counts
+    ? `, ${countsSummary(counts)}`
+    : row.aggregate
+      ? `, ${row.aggregate.replace("_", " ")} inside`
+      : "";
   switch (row.kind) {
     case "folder":
       return `${row.node.name}, folder, ${plural(row.node.projectCount, "project")}${row.node.pinned ? ", pinned" : ""}${status}`;
@@ -305,16 +322,80 @@ function accessibleLabel(row: NodeRow, agentLines: readonly string[] | null): st
     case "workspace": {
       const node = row.node;
       const parts = [node.title, node.indicatorLabel ?? node.indicator];
-      if (node.branch) parts.push(`branch ${node.branch}`);
+      if (node.detail?.context) parts.push(node.detail.context);
+      else if (node.branch) parts.push(`branch ${node.branch}`);
       if (node.projectName) parts.push(`project ${node.projectName}`);
+      if (node.detail?.workerOf) parts.push(`worker of ${node.detail.workerOf}`);
       if (node.pinned) parts.push("pinned");
       if (node.workers.length > 0) parts.push(plural(node.workers.length, "worker"));
+      if (node.dim) parts.push("also listed above");
       for (const title of agentLines ?? []) parts.push(`agent ${title}`);
       return parts.join(", ") + status;
     }
     case "section":
       return `${row.node.label}, ${plural(row.node.count, "workspace")}`;
   }
+}
+
+/** "5m" after the row's time, refreshed by the minute clock without re-rendering the row. */
+function RelativeTime({
+  at,
+  color,
+  label,
+}: {
+  at: number;
+  color: string;
+  label: string;
+}) {
+  const now = useNow();
+  return (
+    <Text
+      selectable={false}
+      accessibilityLabel={label}
+      style={{ color, fontSize: 11, lineHeight: 16, fontVariant: ["tabular-nums"] }}
+    >
+      {relativeTime(at, now)}
+    </Text>
+  );
+}
+
+/** Compact per-status counts: a dot and a number each, done today with a check. */
+function Counts({ counts, theme }: { counts: StatusCounts; theme: PluginTheme }) {
+  const node = useRef<View | null>(null);
+  const summary = countsSummary(counts);
+  useEffect(() => setTooltip(node.current, summary), [summary]);
+  const muted = theme.colors.foregroundMuted;
+  return (
+    <View
+      ref={node}
+      accessible
+      accessibilityLabel={summary}
+      style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}
+    >
+      {countEntries(counts).map(({ kind, count }) => (
+        <View key={kind} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+          {kind === "doneToday" ? (
+            <Icon name="Check" size={10} color={muted} />
+          ) : (
+            <View
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: dotStyle(kind, theme.colors).color,
+              }}
+            />
+          )}
+          <Text
+            selectable={false}
+            style={{ color: muted, fontSize: 11, lineHeight: 16, fontVariant: ["tabular-nums"] }}
+          >
+            {count}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
 }
 
 export const Row = memo(function Row({
@@ -328,6 +409,8 @@ export const Row = memo(function Row({
   editor,
   highlight,
   agentLines,
+  counts,
+  flash,
 }: RowProps) {
   const env = useRowEnvironment();
   const { theme, compact, touch } = env;
@@ -371,17 +454,23 @@ export const Row = memo(function Row({
 
   const showKebab = !editing && (touch || hovered || focused || menuOpen);
   let background: string | undefined;
-  if (drop === "ok") background = theme.colors.surface2;
+  if (drop === "ok" || flash) background = theme.colors.surface2;
   else if (selected) background = theme.colors.surface2;
   else if (!compact && (hovered || focused || menuOpen)) background = theme.colors.surface1;
 
   let border = "transparent";
-  if (drop === "ok") border = theme.colors.accent;
+  if (drop === "ok" || flash) border = theme.colors.accent;
   else if (drop === "bad") border = theme.colors.statusDanger;
   else if (focused && !compact) border = theme.colors.accent;
 
   const workspace = row.kind === "workspace" ? row.node : null;
+  const section = row.kind === "section" ? row.node : null;
+  const detail = workspace?.detail ?? null;
+  // One line per workspace: Display → Compact, desktop only.
+  const dense = workspace !== null && env.dense;
+  const twoLines = workspace !== null && !dense;
   const muted = theme.colors.foregroundMuted;
+  const fade = workspace?.dim ? 0.45 : 1;
 
   const chevron = row.expandable ? (
     <Pressable
@@ -405,7 +494,19 @@ export const Row = memo(function Row({
     lead = <Icon name={row.expanded ? "FolderOpen" : "Folder"} size={14} color={muted} />;
   else if (row.kind === "project")
     lead = <Avatar name={row.node.name} seed={row.node.projectKey} theme={theme} />;
-  else if (row.kind === "section") lead = <Icon name={row.node.icon} size={13} color={muted} />;
+  else if (row.kind === "section") {
+    const header = row.node;
+    lead =
+      header.projectKey !== null ? (
+        <Avatar name={header.label} seed={header.projectKey} theme={theme} />
+      ) : (
+        <Icon
+          name={header.icon}
+          size={13}
+          color={header.tone && header.tone !== "done" ? dotStyle(header.tone, theme.colors).color : muted}
+        />
+      );
+  }
   else
     lead = (
       <StatusDot
@@ -415,64 +516,87 @@ export const Row = memo(function Row({
       />
     );
 
+  const showPin =
+    (row.kind === "folder" && row.node.pinned) || (workspace?.pinned && !detail?.hidePin);
+  const inline = dense ? (detail ? detail.inline : workspace?.branch) : null;
   const label = (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0 }}>
       <Text
         numberOfLines={1}
         selectable={false}
-        style={{
-          flexShrink: 1,
-          color: theme.colors.foreground,
-          fontSize: 12,
-          lineHeight: 16,
-          fontWeight: row.kind === "folder" ? "500" : "400",
-        }}
+        style={
+          section
+            ? {
+                flexShrink: 1,
+                color: hovered || focused ? theme.colors.foreground : muted,
+                fontSize: 11,
+                lineHeight: 16,
+                fontWeight: "600",
+                letterSpacing: 0.2,
+              }
+            : {
+                flexShrink: 1,
+                color: theme.colors.foreground,
+                fontSize: 12,
+                lineHeight: 16,
+                fontWeight: row.kind === "folder" ? "500" : "400",
+              }
+        }
       >
         <Highlighted text={rowName(row)} terms={highlight} theme={theme} />
       </Text>
-      {(row.kind === "folder" && row.node.pinned) || workspace?.pinned ? (
-        <Icon name="Pin" size={11} color={muted} />
+      {showPin ? <Icon name="Pin" size={11} color={muted} /> : null}
+      {inline ? (
+        <Text
+          numberOfLines={1}
+          selectable={false}
+          style={{ flexShrink: 10, minWidth: 0, color: muted, fontSize: 11, lineHeight: 16 }}
+        >
+          <Highlighted text={inline} terms={highlight} theme={theme} />
+        </Text>
       ) : null}
     </View>
   );
 
+  const secondaryText = { flexShrink: 1, color: muted, fontSize: 11, lineHeight: 14 } as const;
   let secondary: ReactNode = null;
-  if (workspace) {
+  if (workspace && twoLines) {
     const extras: string[] = [];
     if (workspace.workers.length > 0) extras.push(plural(workspace.workers.length, "worker"));
-    secondary = (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}>
-        {workspace.projectName ? (
-          <Text
-            numberOfLines={1}
-            selectable={false}
-            style={{ flexShrink: 1, color: muted, fontSize: 11, lineHeight: 14 }}
-          >
-            {workspace.projectName} ·
+    const worker = detail?.workerOf ? (
+      <Icon name="CornerDownRight" size={10} color={muted} />
+    ) : null;
+    secondary =
+      detail?.context != null ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}>
+          {worker}
+          <Text numberOfLines={1} selectable={false} style={secondaryText}>
+            <Highlighted text={detail.context} terms={highlight} theme={theme} />
+            {extras.length > 0 ? ` · ${extras.join(" · ")}` : null}
           </Text>
-        ) : null}
-        {workspace.branch ? <Icon name="GitBranch" size={10} color={muted} /> : null}
-        <Text
-          numberOfLines={1}
-          selectable={false}
-          style={{ flexShrink: 1, color: muted, fontSize: 11, lineHeight: 14 }}
-        >
-          {workspace.branch ? (
-            <Highlighted text={workspace.branch} terms={highlight} theme={theme} />
+        </View>
+      ) : (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}>
+          {worker}
+          {workspace.projectName ? (
+            <Text numberOfLines={1} selectable={false} style={secondaryText}>
+              {workspace.projectName} ·
+            </Text>
           ) : null}
-          {extras.length > 0 ? `${workspace.branch ? " · " : ""}${extras.join(" · ")}` : null}
-        </Text>
-      </View>
-    );
+          {workspace.branch ? <Icon name="GitBranch" size={10} color={muted} /> : null}
+          <Text numberOfLines={1} selectable={false} style={secondaryText}>
+            {workspace.branch ? (
+              <Highlighted text={workspace.branch} terms={highlight} theme={theme} />
+            ) : null}
+            {extras.length > 0 ? `${workspace.branch ? " · " : ""}${extras.join(" · ")}` : null}
+          </Text>
+        </View>
+      );
   }
   const agentText = agentLines?.map((title) => (
     <View key={title} style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}>
       <Icon name="Bot" size={10} color={muted} />
-      <Text
-        numberOfLines={1}
-        selectable={false}
-        style={{ flexShrink: 1, color: muted, fontSize: 11, lineHeight: 14 }}
-      >
+      <Text numberOfLines={1} selectable={false} style={secondaryText}>
         <Highlighted text={title} terms={highlight} theme={theme} />
       </Text>
     </View>
@@ -481,9 +605,12 @@ export const Row = memo(function Row({
   let count: number | null = null;
   if (row.kind === "folder") count = row.node.projectCount;
   else if (row.kind === "project") count = row.node.workspaceCount;
+  else if (section) count = section.count;
+  const since = detail?.since ?? null;
+  const showCounts = counts !== null && countEntries(counts).length > 0;
 
   const trail =
-    row.aggregate || count !== null ? (
+    showCounts || row.aggregate || count !== null || since !== null ? (
       <View
         style={{
           flexDirection: "row",
@@ -491,17 +618,31 @@ export const Row = memo(function Row({
           gap: 6,
           marginLeft: 8,
           height: 16,
+          flexShrink: 0,
           // Leave room for the hover ⋯ so it never covers the count.
           marginRight: !compact && showKebab ? 18 : 0,
         }}
       >
-        {row.aggregate ? (
-          <StatusDot indicator={row.aggregate} theme={theme} label={null} aggregate />
-        ) : null}
-        {count !== null ? (
-          <Text selectable={false} style={{ color: muted, fontSize: 11, lineHeight: 16 }}>
-            {count}
-          </Text>
+        {showCounts && counts ? (
+          <Counts counts={counts} theme={theme} />
+        ) : (
+          <>
+            {row.aggregate ? (
+              <StatusDot indicator={row.aggregate} theme={theme} label={null} aggregate />
+            ) : null}
+            {count !== null ? (
+              <Text selectable={false} style={{ color: muted, fontSize: 11, lineHeight: 16 }}>
+                {count}
+              </Text>
+            ) : null}
+          </>
+        )}
+        {since !== null && detail ? (
+          <RelativeTime
+            at={since}
+            color={muted}
+            label={detail.sinceKind === "status" ? "time in this status" : "since last activity"}
+          />
         ) : null}
       </View>
     ) : null;
@@ -526,7 +667,7 @@ export const Row = memo(function Row({
           (state as { hovered?: boolean }).hovered || state.pressed
             ? theme.colors.surface2
             : background,
-        ...(compact ? {} : { position: "absolute", right: 4, top: workspace ? 8 : 2 }),
+        ...(compact ? {} : { position: "absolute", right: 4, top: twoLines ? 8 : dense ? 1 : 2 }),
       })}
     >
       <Icon name="Ellipsis" size={14} color={muted} />
@@ -561,7 +702,7 @@ export const Row = memo(function Row({
       <Pressable
         ref={(node) => env.register(`focus:${row.key}`, node)}
         accessibilityRole="button"
-        accessibilityLabel={accessibleLabel(row, agentLines)}
+        accessibilityLabel={accessibleLabel(row, agentLines, showCounts ? counts : null)}
         accessibilityState={{
           expanded: row.expandable ? row.expanded : undefined,
           selected,
@@ -576,11 +717,12 @@ export const Row = memo(function Row({
         onHoverOut={() => setHovered(false)}
         style={{
           flexDirection: "row",
-          alignItems: workspace && !editing ? "flex-start" : "center",
-          minHeight: compact ? 40 : 28,
+          alignItems: twoLines && !editing ? "flex-start" : "center",
+          minHeight: compact ? 40 : dense ? 24 : 28,
+          marginTop: section && row.parentKey === null && !compact ? 2 : 0,
           paddingLeft: PAD + row.depth * INDENT,
           paddingRight: compact ? 12 : 8,
-          paddingVertical: workspace ? (compact ? 6 : 4) : 0,
+          paddingVertical: twoLines ? (compact ? 6 : 4) : 0,
           borderRadius: 6,
           borderWidth: 1,
           borderColor: border,
@@ -611,11 +753,12 @@ export const Row = memo(function Row({
             marginRight: 8,
             alignItems: "center",
             justifyContent: "center",
+            opacity: fade,
           }}
         >
           {lead}
         </View>
-        <View style={{ flex: 1, minWidth: 0 }}>
+        <View style={{ flex: 1, minWidth: 0, opacity: fade }}>
           {editing ? editor : label}
           {secondary}
           {agentText}
@@ -626,6 +769,32 @@ export const Row = memo(function Row({
     </View>
   );
 });
+
+/** The "Folders" rule between Focus sections and the folder tree. */
+export function Divider({ label, theme }: { label: string; theme: PluginTheme }) {
+  return (
+    <View
+      accessibilityRole="header"
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        height: 22,
+        marginTop: 6,
+        paddingLeft: PAD,
+        paddingRight: 8,
+      }}
+    >
+      <Text
+        selectable={false}
+        style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600", letterSpacing: 0.2 }}
+      >
+        {label}
+      </Text>
+      <View style={{ flex: 1, height: 1, backgroundColor: theme.colors.border }} />
+    </View>
+  );
+}
 
 /** "Empty folder" / "No active workspaces" inside an expanded row. */
 export function EmptyRow({

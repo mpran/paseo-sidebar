@@ -3,6 +3,7 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { Icon, Loading, ScrollView, TextInput, copyText } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  type ScrollView as NativeScrollView,
   type TextInput as NativeTextInput,
   Platform,
   Pressable,
@@ -13,14 +14,24 @@ import { type Confirmation, archiveConfirmation, deleteFolderConfirmation } from
 import { type DragSubject, dropVerdict } from "../shared/drop";
 import type { Size } from "../shared/geometry";
 import { type NavKey, focusFromKeyboard, navigate } from "../shared/keyboard";
-import { EMPTY_LAYOUT, type Layout } from "../shared/layout";
-import { type MenuAction, menuFor, touchMenus } from "../shared/menu-items";
+import { EMPTY_LAYOUT, GROUP_BYS, type GroupBy, type Layout, type ViewPrefs } from "../shared/layout";
+import {
+  type ChoiceEntry,
+  type MenuAction,
+  displayMenu,
+  menuFor,
+  modeLabel,
+  modeMenu,
+  touchMenus,
+} from "../shared/menu-items";
 import { type LayoutOp, newFolderId } from "../shared/ops";
 import { searchTerms, searchTree, withOverrides } from "../shared/search";
 import {
   TOP_LEVEL,
   type TreeRow,
+  type WorkspaceInfo,
   buildTree,
+  coordinatorMap,
   directContents,
   flattenTree,
   folderOptions,
@@ -28,10 +39,28 @@ import {
   rowKey,
   staleOpen,
 } from "../shared/tree";
+import {
+  type Hold,
+  type ViewInput,
+  activeHold,
+  applyShownAbove,
+  captureHold,
+  flattenSections,
+  focusSections,
+  indexTree,
+  localDayStart,
+  nextHold,
+  openCount,
+  openGroups,
+  revealPath,
+  searchSections,
+  statusCounts,
+} from "../shared/views";
 import { ConfirmDialog } from "./confirm";
 import { InlineName } from "./inline-name";
-import { type Anchor, FolderPickerList, MenuList, Popover, Sheet } from "./menu";
-import { EmptyRow, INDENT, Row, RowContext, type RowEnvironment, rowName } from "./rows";
+import { type Anchor, ChoiceList, FolderPickerList, MenuList, Popover, Sheet } from "./menu";
+import { Divider, EmptyRow, INDENT, Row, RowContext, type RowEnvironment, rowName } from "./rows";
+import { ClockContext, useMinuteClock } from "./use-clock";
 import { Toast, useViewToast } from "./toast";
 import { useAgentTitles, useEntities } from "./use-entities";
 import { useLayout } from "./use-layout";
@@ -75,6 +104,14 @@ const SHEET_CLOSE_MS = 350;
 const TOOLBAR = "toolbar";
 const END = "end";
 const NO_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
+const NO_ROWS: TreeRow[] = [];
+const FLASH_MS = 1600;
+const GROUP_LABELS: Record<GroupBy, string> = {
+  folder: "Folder",
+  project: "Project",
+  status: "Status",
+  recency: "Recency",
+};
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -97,13 +134,87 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     () => (settings.status === "ready" ? settings.values : EMPTY_LAYOUT),
     [settings.status, revision],
   );
-  const { expanded, setExpanded, expand, ready: viewReady } = useViewState(layout);
+  const {
+    expanded,
+    setExpanded,
+    expand,
+    collapsed,
+    setCollapsed,
+    prefs,
+    setPrefs,
+    ready: viewReady,
+  } = useViewState(layout);
+  const mode = prefs.mode;
+  const dense = prefs.density === "compact" && !touch;
+  const now = useMinuteClock();
+  // Changes once a day, so derivations that use it don't rerun every minute.
+  const midnight = localDayStart(now);
   const tree = useMemo(
     () => buildTree(layout, entities.projects, entities.workspaces, entities.agents),
     [layout, entities.projects, entities.workspaces, entities.agents],
   );
   const treeRef = useRef(tree);
   treeRef.current = tree;
+  const index = useMemo(() => indexTree(tree), [tree]);
+  const coordinators = useMemo(
+    () => coordinatorMap(entities.workspaces, entities.agents),
+    [entities.workspaces, entities.agents],
+  );
+  const viewInput = useMemo<ViewInput>(
+    () => ({ workspaces: entities.workspaces, coordinators, index, midnight }),
+    [entities.workspaces, coordinators, index, midnight],
+  );
+  const workspaceByKey = useMemo(
+    () => new Map(entities.workspaces.map((workspace) => [workspace.key, workspace])),
+    [entities.workspaces],
+  );
+
+  // ---------------------------------------------------------------- held row
+
+  const activeKey = active.workspace?.key ?? null;
+  // The workspaces as the last committed render saw them: ahead of the read an open triggers.
+  const seen = useRef<ReadonlyMap<string, WorkspaceInfo>>(workspaceByKey);
+  useEffect(() => {
+    seen.current = workspaceByKey;
+  }, [workspaceByKey]);
+  const [held, setHeld] = useState<{ activeKey: string | null; hold: Hold | null }>({
+    activeKey: null,
+    hold: null,
+  });
+  if (held.activeKey !== activeKey)
+    setHeld({
+      activeKey,
+      hold: nextHold(
+        held.hold,
+        activeKey,
+        activeKey === null ? undefined : seen.current.get(activeKey),
+        midnight,
+      ),
+    });
+  const hold = activeHold(held.hold, activeKey);
+
+  // ---------------------------------------------------------------- modes
+
+  const focus = useMemo(
+    () => (mode === "focus" ? focusSections(viewInput, hold) : null),
+    [mode, viewInput, hold],
+  );
+  const modeTree = useMemo(
+    () => (focus ? applyShownAbove(tree, focus.shown, prefs.shownAbove) : tree),
+    [focus, tree, prefs.shownAbove],
+  );
+  const groups = useMemo(
+    () => (mode === "open" ? openGroups(viewInput, prefs.groupBy) : null),
+    [mode, viewInput, prefs.groupBy],
+  );
+  const sections = focus?.sections ?? groups ?? [];
+  const counts = useMemo(
+    () =>
+      prefs.folderStatus === "counts" && mode !== "open"
+        ? statusCounts(tree, entities.workspaces, midnight)
+        : null,
+    [prefs.folderStatus, mode, tree, entities.workspaces, midnight],
+  );
 
   // ---------------------------------------------------------------- search
 
@@ -113,7 +224,14 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const terms = useMemo(() => (termsKey === "" ? [] : termsKey.split("\n")), [termsKey]);
   const searching = terms.length > 0;
   const agentTitles = useAgentTitles(searching);
-  const search = useMemo(() => searchTree(tree, terms, agentTitles), [tree, terms, agentTitles]);
+  const search = useMemo(
+    () => searchTree(mode === "open" ? [] : modeTree, terms, agentTitles),
+    [mode, modeTree, terms, agentTitles],
+  );
+  const sectionSearch = useMemo(
+    () => searchSections(sections, terms, agentTitles, index),
+    [sections, terms, agentTitles, index],
+  );
   // Rows toggled while searching. They belong to one query and never reach the saved state.
   const [overrides, setOverrides] = useState<{
     terms: string;
@@ -130,9 +248,21 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       ),
     [termsKey],
   );
-  const visibleExpanded = useMemo(
-    () => (search.expanded ? withOverrides(search.expanded, searchOpen) : expanded),
-    [search.expanded, searchOpen, expanded],
+  const searchExpanded = useMemo(() => {
+    if (!search.expanded || !sectionSearch.expanded) return null;
+    const union = new Set([...search.expanded, ...sectionSearch.expanded]);
+    return withOverrides(union, searchOpen);
+  }, [search.expanded, sectionSearch.expanded, searchOpen]);
+  const visibleExpanded = searchExpanded ?? expanded;
+  // Section and group headers are open unless collapsed; tree rows are closed unless expanded.
+  const isOpen = useCallback(
+    (key: string) =>
+      searchExpanded
+        ? searchExpanded.has(key)
+        : key.startsWith("section:")
+          ? !collapsed.has(key)
+          : expanded.has(key),
+    [searchExpanded, collapsed, expanded],
   );
   const termsRef = useRef(termsKey);
   termsRef.current = termsKey;
@@ -146,10 +276,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   }, []);
   const setRowExpanded = useCallback(
     (key: string, open: boolean) => {
-      if (termsRef.current === "") setExpanded(key, open);
-      else override([key], open);
+      if (termsRef.current !== "") override([key], open);
+      else if (key.startsWith("section:")) setCollapsed(key, !open);
+      else setExpanded(key, open);
     },
-    [setExpanded, override],
+    [setExpanded, setCollapsed, override],
   );
   const expandRows = useCallback(
     (keys: readonly string[]) => {
@@ -159,10 +290,25 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [expand, override],
   );
 
-  const rows = useMemo(() => flattenTree(search.tree, visibleExpanded), [search.tree, visibleExpanded]);
+  const treeRows = useMemo(
+    () => (mode === "open" ? NO_ROWS : flattenTree(search.tree, visibleExpanded)),
+    [mode, search.tree, visibleExpanded],
+  );
+  const sectionRows = useMemo(
+    () => (mode === "folders" ? NO_ROWS : flattenSections(sectionSearch.sections, isOpen)),
+    [mode, sectionSearch.sections, isOpen],
+  );
+  const rows = useMemo(() => [...sectionRows, ...treeRows], [sectionRows, treeRows]);
   const nodeRows = useMemo(
     () => rows.filter((row): row is NodeRow => row.kind !== "empty"),
     [rows],
+  );
+  const matches = useMemo(
+    () =>
+      sectionSearch.matches.size === 0
+        ? search.matches
+        : new Set([...search.matches, ...sectionSearch.matches]),
+    [search.matches, sectionSearch.matches],
   );
   const rowByKey = useMemo(() => new Map(nodeRows.map((row) => [row.key, row])), [nodeRows]);
   const { toast, show, hide, dismissUndo } = useViewToast();
@@ -185,11 +331,23 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
+  /** The view switcher or Display menu. */
+  const [choice, setChoice] = useState<{
+    kind: "mode" | "display";
+    anchor: Anchor | null;
+    keyboard: boolean;
+  } | null>(null);
+  /** The row Show in folders just revealed. */
+  const [flash, setFlash] = useState<string | null>(null);
 
   const root = useRef<View | null>(null);
   const toolbar = useRef<View | null>(null);
   const searchInput = useRef<NativeTextInput | null>(null);
   const endArea = useRef<View | null>(null);
+  const scroll = useRef<NativeScrollView | null>(null);
+  const list = useRef<View | null>(null);
+  const modeButton = useRef<View | null>(null);
+  const displayButton = useRef<View | null>(null);
   const nodes = useRef(new Map<string, View | null>());
   const dragRef = useRef<{ subject: DragSubject; key: string } | null>(null);
   const dismissed = useRef<{ key: string; at: number } | null>(null);
@@ -198,8 +356,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
 
-  const selectedKey = active.workspace ? rowKey("workspace", active.workspace.key) : null;
-  const dragEnabled = isWeb && !compact && editable && edit === null;
+  const isSelected = (row: NodeRow) =>
+    row.kind === "workspace" && row.node.workspaceKey === activeKey;
+  const selectedKey = nodeRows.find(isSelected)?.key ?? null;
+  const dragEnabled = isWeb && !compact && editable && edit === null && mode !== "open";
 
   // ---------------------------------------------------------------- focus
 
@@ -434,12 +594,129 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [touch, rowAnchor],
   );
 
+  // ---------------------------------------------------------------- modes and Show in folders
+
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const modeTreeRef = useRef(modeTree);
+  modeTreeRef.current = modeTree;
+  const pendingScroll = useRef<string | null>(null);
+
+  const switchMode = useCallback(
+    (next: ViewPrefs["mode"]) => {
+      setMenu(null);
+      setPicker(null);
+      setEdit(null);
+      setFocusedKey(null);
+      setPrefs({ mode: next });
+    },
+    [setPrefs],
+  );
+
+  /** Native ScrollViews don't follow focus; scroll the row into view ourselves. */
+  const scrollToRow = useCallback((key: string) => {
+    if (isWeb) return;
+    const node = nodes.current.get(key);
+    const container = list.current;
+    if (!node || !container) return;
+    node.measureLayout(
+      container,
+      (_x, y) => scroll.current?.scrollTo({ y: Math.max(0, y - 48), animated: true }),
+      () => {},
+    );
+  }, []);
+
+  useEffect(() => {
+    const key = pendingScroll.current;
+    if (key === null || !rowByKey.has(key)) return;
+    pendingScroll.current = null;
+    const timer = setTimeout(() => scrollToRow(key), 0);
+    return () => clearTimeout(timer);
+  }, [rowByKey, scrollToRow]);
+
+  useEffect(() => {
+    if (flash === null) return;
+    const timer = setTimeout(() => setFlash(null), FLASH_MS);
+    return () => clearTimeout(timer);
+  }, [flash]);
+
+  /**
+   * Expands the folder tree down to a workspace, then scrolls to and focuses its row. Focus
+   * stays in Focus mode when the row is in its tree; All open, or a row Hide removed, switches
+   * to Folders. The search clears so the row is there.
+   */
+  const showInFolders = useCallback(
+    (workspaceKey: string) => {
+      const path = revealPath(treeRef.current, workspaceKey);
+      if (!path) {
+        show({ message: "This workspace isn't in the folder tree", error: true });
+        return;
+      }
+      setQuery("");
+      const inThisTree =
+        modeRef.current === "folders" ||
+        (modeRef.current === "focus" && revealPath(modeTreeRef.current, workspaceKey) !== null);
+      if (!inThisTree) switchMode("folders");
+      expand(path.expand);
+      setFlash(path.target);
+      pendingScroll.current = path.target;
+      focusSoon(path.target);
+    },
+    [show, switchMode, expand, focusSoon],
+  );
+
+  // ---------------------------------------------------------------- view switcher and Display
+
+  const choiceRef = useRef(choice);
+  choiceRef.current = choice;
+  const choiceDismissed = useRef<{ kind: "mode" | "display"; at: number } | null>(null);
+  const closeChoice = useCallback((dismissed: boolean) => {
+    const current = choiceRef.current;
+    if (!current) return;
+    if (dismissed) choiceDismissed.current = { kind: current.kind, at: Date.now() };
+    setChoice(null);
+    if (current.keyboard)
+      setTimeout(
+        () => focusNode(current.kind === "mode" ? modeButton.current : displayButton.current),
+        0,
+      );
+  }, []);
+  const openChoice = useCallback(
+    (kind: "mode" | "display", button: View | null) => {
+      const last = choiceDismissed.current;
+      // The press that closed this menu shouldn't reopen it.
+      if (last && last.kind === kind && Date.now() - last.at < 300) return;
+      if (choiceRef.current?.kind === kind) {
+        setChoice(null);
+        return;
+      }
+      setMenu(null);
+      setPicker(null);
+      const keyboard = keyboardRef.current;
+      if (touch || !button) {
+        setChoice({ kind, anchor: null, keyboard });
+        return;
+      }
+      button.measureInWindow((x, y, width, height) =>
+        toLocal((origin) =>
+          setChoice({
+            kind,
+            anchor: { kind: "rect", x: x - origin.x, y: y - origin.y, width, height },
+            keyboard,
+          }),
+        ),
+      );
+    },
+    [touch, toLocal],
+  );
+
   const select = useCallback(
     (row: NodeRow, action: MenuAction) => {
       const opened = menuRef.current;
       setMenu(null);
       // These move focus to a field, picker or dialog of their own.
       const opensEditor =
+        action === "showInFolders" ||
         action === "rename" ||
         action === "move" ||
         action === "newSubfolder" ||
@@ -517,6 +794,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             void workspaceAction(workspace.workspaceKey, "Couldn't change the pin", (handle) =>
               handle.setPinned(!workspace.pinned),
             );
+          else if (action === "showInFolders")
+            next(() => showInFolders(workspace.workspaceKey));
           else if (action === "copyBranch" && workspace.branch) {
             const branch = workspace.branch;
             copyText(branch).then(
@@ -541,10 +820,21 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             );
           return;
         }
+        case "section": {
+          const header = row.node;
+          if (action === "toggleSection") setRowExpanded(row.key, !row.expanded);
+          else if (action === "newWorkspace" && header.projectKey !== null) {
+            const ref = entities.projectRefs.get(header.projectKey);
+            if (ref) navigation.openProject(ref);
+          }
+          return;
+        }
       }
     },
     [
       touch,
+      setRowExpanded,
+      showInFolders,
       entities.projectRefs,
       moveTo,
       navigation,
@@ -634,7 +924,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         return;
       }
       if (!row) return;
-      if (event.key === "F2" && editable && row.kind !== "project") {
+      if (event.key === "F2" && editable && (row.kind === "folder" || row.kind === "workspace")) {
         event.preventDefault();
         select(row, "rename");
       } else if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
@@ -665,8 +955,14 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     press(row: NodeRow) {
       setFocusedKey(row.key);
       if (row.kind === "workspace") {
-        const ref = entities.workspaceRefs.get(row.node.workspaceKey);
-        if (ref) navigation.openWorkspace(ref);
+        const workspaceKey = row.node.workspaceKey;
+        const ref = entities.workspaceRefs.get(workspaceKey);
+        if (!ref) return;
+        // Hold the row as it is now, before opening reads it.
+        const info = workspaceByKey.get(workspaceKey);
+        if (workspaceKey !== activeKey && info)
+          setHeld((current) => ({ ...current, hold: captureHold(info, midnight) }));
+        navigation.openWorkspace(ref);
       } else setRowExpanded(row.key, !row.expanded);
     },
     toggle(row: NodeRow) {
@@ -770,6 +1066,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       theme,
       compact,
       touch,
+      dense,
       dragEnabled,
       press: (row) => latest.current.press(row),
       toggle: (row) => latest.current.toggle(row),
@@ -786,7 +1083,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       dropLeave: (target) => latest.current.dropLeave(target),
       drop: (folderId) => latest.current.drop(folderId),
     }),
-    [theme, compact, touch, dragEnabled],
+    [theme, compact, touch, dense, dragEnabled],
   );
 
   // The toolbar and the space below the tree take drops for the top level. The space below
@@ -821,7 +1118,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   useEffect(() => watchFindShortcut(root.current, () => searchInput.current?.focus()), []);
 
   const openFirstMatch = () => {
-    const ref = search.firstWorkspace ? entities.workspaceRefs.get(search.firstWorkspace) : undefined;
+    const first = sectionSearch.firstWorkspace ?? search.firstWorkspace;
+    const ref = first ? entities.workspaceRefs.get(first) : undefined;
     if (ref) navigation.openWorkspace(ref);
   };
   const onSearchKey = (event: { nativeEvent: { key: string }; preventDefault(): void }) => {
@@ -885,28 +1183,33 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     ) : null;
 
   const renderedRows: ReactNode[] = [];
-  if (edit?.kind === "new" && edit.parentId === null) renderedRows.push(newFolderRow(0));
-  for (const row of rows) {
+  const renderRow = (row: TreeRow) => {
     if (row.kind === "empty") {
       const editingInside =
         edit?.kind === "new" && edit.parentId !== null && row.parentKey === rowKey("folder", edit.parentId);
       if (!editingInside)
         renderedRows.push(<EmptyRow key={row.key} depth={row.depth} label={row.label} theme={theme} />);
-      continue;
+      return;
     }
     const editing = edit && edit.kind !== "new" && edit.key === row.key ? edit : null;
     renderedRows.push(
       <Row
         key={row.key}
         row={row}
-        selected={row.key === selectedKey}
+        selected={isSelected(row)}
         focused={keyboardActive && row.key === focusedKey}
         tabbable={row.key === tabbableKey}
         menuOpen={menu?.key === row.key}
         dragging={drag?.key === row.key}
         drop={dropOn(row.key)}
-        highlight={search.matches.has(row.key) ? terms : null}
-        agentLines={search.agentLines.get(row.key) ?? null}
+        highlight={matches.has(row.key) ? terms : null}
+        agentLines={search.agentLines.get(row.key) ?? sectionSearch.agentLines.get(row.key) ?? null}
+        counts={
+          counts && !row.expanded && (row.kind === "folder" || row.kind === "project")
+            ? (counts.get(row.key) ?? null)
+            : null
+        }
+        flash={flash === row.key}
         editor={
           editing ? (
             <InlineName
@@ -922,9 +1225,17 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     );
     if (edit?.kind === "new" && row.kind === "folder" && edit.parentId === row.node.id && row.expanded)
       renderedRows.push(newFolderRow(row.depth + 1));
-  }
+  };
+  for (const row of sectionRows) renderRow(row);
+  if (mode === "focus" && sectionRows.length > 0)
+    renderedRows.push(<Divider key="divider" label="Folders" theme={theme} />);
+  if (edit?.kind === "new" && edit.parentId === null && mode !== "open")
+    renderedRows.push(newFolderRow(0));
+  for (const row of treeRows) renderRow(row);
   if (searching && rows.length === 0)
     renderedRows.push(<EmptyRow key="no-matches" depth={0} label="No matches" theme={theme} />);
+  else if (mode === "open" && rows.length === 0)
+    renderedRows.push(<EmptyRow key="none-open" depth={0} label="No open workspaces" theme={theme} />);
 
   const menuRow = menu ? rowByKey.get(menu.key) : undefined;
   const menuEntries = menuRow
@@ -938,8 +1249,17 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           : menuRow.kind === "project"
             ? { kind: "project", placed: menuRow.node.folderId !== null }
             : menuRow.kind === "workspace"
-              ? { kind: "workspace", pinned: menuRow.node.pinned, branch: menuRow.node.branch }
-              : { kind: "project", placed: false },
+              ? {
+                  kind: "workspace",
+                  pinned: menuRow.node.pinned,
+                  branch: menuRow.node.branch,
+                  showInFolders: menuRow.node.detail !== undefined,
+                }
+              : {
+                  kind: "section",
+                  expanded: menuRow.expanded,
+                  project: menuRow.node.projectKey !== null,
+                },
       ).filter(
         (entry) =>
           editable ||
@@ -1030,6 +1350,117 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     ) : null;
 
   const toolbarDrop = dropOn(TOOLBAR);
+  const currentMode = modeLabel(mode);
+  const hoverFill = (state: { pressed: boolean }, open = false) =>
+    (state as { hovered?: boolean }).hovered || state.pressed || open
+      ? theme.colors.surface1
+      : undefined;
+  const toolbarIcon = (options: {
+    icon: string;
+    label: string;
+    disabled?: boolean;
+    open?: boolean;
+    register?: (node: View | null) => void;
+    onPress(): void;
+  }) => (
+    <Pressable
+      ref={options.register}
+      accessibilityRole="button"
+      accessibilityLabel={options.label}
+      accessibilityState={{
+        disabled: !!options.disabled,
+        ...(options.open === undefined ? {} : { expanded: options.open }),
+      }}
+      disabled={options.disabled}
+      onPress={options.onPress}
+      style={(state) => ({
+        width: compact ? 32 : 24,
+        height: compact ? 32 : 24,
+        borderRadius: 6,
+        alignItems: "center",
+        justifyContent: "center",
+        opacity: options.disabled ? 0.5 : 1,
+        backgroundColor: hoverFill(state, options.open),
+      })}
+    >
+      <Icon name={options.icon} size={14} color={options.open ? theme.colors.foreground : muted} />
+    </Pressable>
+  );
+
+  const choiceEntries: ChoiceEntry[] = choice
+    ? choice.kind === "mode"
+      ? modeMenu(mode).slice(touch ? 1 : 0)
+      : displayMenu(prefs, touch)
+    : [];
+  const choiceTitle = choice?.kind === "mode" ? "View" : "Display";
+  const choiceList = choice ? (
+    <ChoiceList
+      title={null}
+      entries={choiceEntries}
+      theme={theme}
+      compact={touch}
+      autoFocus={choice.keyboard}
+      onSelect={(entry) => {
+        closeChoice(false);
+        if (entry.set.mode) switchMode(entry.set.mode);
+        else setPrefs(entry.set);
+      }}
+      onClose={() => closeChoice(true)}
+    />
+  ) : null;
+
+  const groupBar =
+    mode === "open" ? (
+      <View
+        accessibilityRole="radiogroup"
+        accessibilityLabel="Group by"
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 2,
+          height: compact ? 36 : 26,
+          marginTop: 2,
+          marginHorizontal: 4,
+          paddingLeft: 6,
+          paddingRight: 8,
+        }}
+      >
+        {GROUP_BYS.map((groupBy) => {
+          const checked = prefs.groupBy === groupBy;
+          return (
+            <Pressable
+              key={groupBy}
+              accessibilityRole="radio"
+              accessibilityLabel={`Group by ${GROUP_LABELS[groupBy].toLowerCase()}`}
+              accessibilityState={{ checked }}
+              onPress={() => setPrefs({ groupBy })}
+              style={(state) => ({
+                height: compact ? 28 : 20,
+                paddingHorizontal: compact ? 8 : 6,
+                borderRadius: 5,
+                justifyContent: "center",
+                backgroundColor: checked ? theme.colors.surface2 : hoverFill(state),
+              })}
+            >
+              <Text
+                selectable={false}
+                style={{
+                  color: checked ? theme.colors.foreground : muted,
+                  fontSize: compact ? 13 : 11,
+                }}
+              >
+                {GROUP_LABELS[groupBy]}
+              </Text>
+            </Pressable>
+          );
+        })}
+        <View style={{ flex: 1 }} />
+        <Text selectable={false} style={{ color: muted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
+          {openCount(entities.workspaces)} open
+        </Text>
+      </View>
+    ) : null;
+
   return (
     <View
       ref={root}
@@ -1049,7 +1480,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 6,
+          gap: 2,
           height: compact ? 40 : 32,
           marginTop: 4,
           marginHorizontal: 4,
@@ -1070,139 +1501,176 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           </View>
         ) : (
           <>
-            <View
-              style={{
-                flex: 1,
-                minWidth: 0,
+            <Pressable
+              ref={modeButton}
+              accessibilityRole="button"
+              accessibilityLabel={`View: ${currentMode.label}`}
+              accessibilityState={{ expanded: choice?.kind === "mode" }}
+              onPress={() => openChoice("mode", modeButton.current)}
+              style={(state) => ({
                 flexDirection: "row",
                 alignItems: "center",
                 gap: 6,
                 height: compact ? 32 : 24,
                 paddingLeft: 8,
-                paddingRight: 2,
+                paddingRight: 6,
                 borderRadius: 6,
-                backgroundColor: theme.colors.surface1,
-              }}
-            >
-              <Icon name="Search" size={12} color={muted} />
-              <TextInput
-                ref={searchInput}
-                value={query}
-                onChangeText={setQuery}
-                placeholder="Search"
-                placeholderTextColor={muted}
-                accessibilityLabel="Search folders, projects, workspaces and agents"
-                autoCapitalize="none"
-                autoCorrect={false}
-                spellCheck={false}
-                returnKeyType="search"
-                submitBehavior="submit"
-                blurOnSubmit={false}
-                onFocus={() => {
-                  setMenu(null);
-                  setPicker(null);
-                }}
-                onKeyPress={onSearchKey}
-                onSubmitEditing={openFirstMatch}
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  height: "100%",
-                  paddingVertical: 0,
-                  paddingHorizontal: 0,
-                  color: theme.colors.foreground,
-                  fontSize: compact ? 14 : 12,
-                  ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : {}),
-                }}
-              />
-              {query !== "" ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Clear search"
-                  focusable={false}
-                  hitSlop={6}
-                  onPress={() => {
-                    setQuery("");
-                    searchInput.current?.focus();
-                  }}
-                  style={{
-                    width: compact ? 28 : 20,
-                    height: compact ? 28 : 20,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Icon name="X" size={12} color={muted} />
-                </Pressable>
-              ) : null}
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="New folder"
-              disabled={!editable}
-              onPress={() => setEdit({ kind: "new", parentId: null })}
-              style={(state) => ({
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 5,
-                height: compact ? 32 : 24,
-                paddingHorizontal: 8,
-                borderRadius: 6,
-                opacity: editable ? 1 : 0.5,
-                backgroundColor:
-                  (state as { hovered?: boolean }).hovered || state.pressed
-                    ? theme.colors.surface1
-                    : undefined,
+                backgroundColor: hoverFill(state, choice?.kind === "mode"),
               })}
             >
-              <Icon name="FolderPlus" size={13} color={muted} />
-              <Text selectable={false} style={{ color: muted, fontSize: 11 }}>
-                New folder
+              <Icon name={currentMode.icon} size={13} color={theme.colors.foreground} />
+              <Text
+                selectable={false}
+                style={{ color: theme.colors.foreground, fontSize: compact ? 14 : 12, fontWeight: "500" }}
+              >
+                {currentMode.label}
               </Text>
+              <Icon name="ChevronDown" size={12} color={muted} />
             </Pressable>
+            <View style={{ flex: 1 }} />
+            {mode !== "open"
+              ? toolbarIcon({
+                  icon: "FolderPlus",
+                  label: "New folder",
+                  disabled: !editable,
+                  onPress: () => {
+                    setChoice(null);
+                    setEdit({ kind: "new", parentId: null });
+                  },
+                })
+              : null}
+            {toolbarIcon({
+              icon: "SlidersHorizontal",
+              label: "Display preferences",
+              open: choice?.kind === "display",
+              register: (node) => {
+                displayButton.current = node;
+              },
+              onPress: () => openChoice("display", displayButton.current),
+            })}
           </>
         )}
       </View>
+      <View
+        style={{
+          minWidth: 0,
+          flexDirection: "row",
+          marginTop: 2,
+          marginHorizontal: 8,
+          alignItems: "center",
+          gap: 6,
+          height: compact ? 32 : 24,
+          paddingLeft: 8,
+          paddingRight: 2,
+          borderRadius: 6,
+          backgroundColor: theme.colors.surface1,
+        }}
+      >
+        <Icon name="Search" size={12} color={muted} />
+        <TextInput
+          ref={searchInput}
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search"
+          placeholderTextColor={muted}
+          accessibilityLabel="Search folders, projects, workspaces and agents"
+          autoCapitalize="none"
+          autoCorrect={false}
+          spellCheck={false}
+          returnKeyType="search"
+          submitBehavior="submit"
+          blurOnSubmit={false}
+          onFocus={() => {
+            setMenu(null);
+            setPicker(null);
+            setChoice(null);
+          }}
+          onKeyPress={onSearchKey}
+          onSubmitEditing={openFirstMatch}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            height: "100%",
+            paddingVertical: 0,
+            paddingHorizontal: 0,
+            color: theme.colors.foreground,
+            fontSize: compact ? 14 : 12,
+            ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : {}),
+          }}
+        />
+        {query !== "" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Clear search"
+            focusable={false}
+            hitSlop={6}
+            onPress={() => {
+              setQuery("");
+              searchInput.current?.focus();
+            }}
+            style={{
+              width: compact ? 28 : 20,
+              height: compact ? 28 : 20,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Icon name="X" size={12} color={muted} />
+          </Pressable>
+        ) : null}
+      </View>
+      {groupBar}
       {banner}
       {settings.status === "loading" || !viewReady ? (
         <Loading />
       ) : (
         <ScrollView
+          ref={scroll}
           style={{ flex: 1 }}
           contentContainerStyle={{ flexGrow: 1, paddingTop: 2, paddingHorizontal: 4, paddingBottom: 8 }}
           scrollEventThrottle={16}
           onScroll={() => {
             if (menu) closeMenu();
             if (picker && !touch) closePicker();
+            if (choice && !touch) closeChoice(false);
           }}
           keyboardShouldPersistTaps="handled"
         >
-          <RowContext.Provider value={environment}>
-            <View {...(isWeb && !compact ? keyDownProps(onKey) : {})} accessibilityLabel="Folders and projects">
-              {renderedRows}
+          <ClockContext.Provider value={now}>
+            <RowContext.Provider value={environment}>
+              <View
+                ref={list}
+                collapsable={false}
+                {...(isWeb && !compact ? keyDownProps(onKey) : {})}
+                accessibilityLabel={mode === "open" ? "Open workspaces" : "Folders and projects"}
+              >
+                {renderedRows}
+              </View>
+            </RowContext.Provider>
+          </ClockContext.Provider>
+          {mode === "open" ? null : (
+            <View
+              ref={endArea}
+              collapsable={false}
+              style={{
+                flexGrow: 1,
+                minHeight: 32,
+                marginTop: drag ? 4 : 0,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: dropBorder(dropOn(END)),
+                backgroundColor: dropOn(END) === "ok" ? theme.colors.surface2 : undefined,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              {drag ? (
+                <Text selectable={false} style={{ color: muted, fontSize: 11 }}>
+                  Top level
+                </Text>
+              ) : null}
             </View>
-          </RowContext.Provider>
-          <View
-            ref={endArea}
-            collapsable={false}
-            style={{
-              flexGrow: 1,
-              minHeight: 32,
-              marginTop: drag ? 4 : 0,
-              borderRadius: 6,
-              borderWidth: 1,
-              borderColor: dropBorder(dropOn(END)),
-              backgroundColor: dropOn(END) === "ok" ? theme.colors.surface2 : undefined,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            {drag ? (
-              <Text selectable={false} style={{ color: muted, fontSize: 11 }}>
-                Top level
-              </Text>
-            ) : null}
-          </View>
+          )}
         </ScrollView>
       )}
       {toast ? <Toast toast={toast} theme={theme} onHide={hide} /> : null}
@@ -1247,6 +1715,24 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             onClose={closePicker}
           >
             {pickerList}
+          </Popover>
+        )
+      ) : null}
+      {choice && choiceList ? (
+        touch || !choice.anchor ? (
+          <Sheet title={choiceTitle} onClose={() => closeChoice(false)}>
+            {choiceList}
+          </Sheet>
+        ) : (
+          <Popover
+            anchor={choice.anchor}
+            bounds={size}
+            theme={theme}
+            width={choice.kind === "display" ? 252 : 232}
+            label={choiceTitle}
+            onClose={() => closeChoice(true)}
+          >
+            {choiceList}
           </Popover>
         )
       ) : null}
