@@ -94,7 +94,7 @@ function choice<const T extends readonly [string, ...string[]]>(values: T) {
  * `expanded`: row keys folder:<id>, project:<refKey>, workspace:<refKey>; unset until the first
  * save. `collapsed`: section and group header keys; unset until the first header toggle.
  */
-export const viewSchema = z.object({
+const viewShape = z.object({
   expanded: z.array(z.string()).optional(),
   mode: choice(VIEW_MODES),
   groupBy: choice(GROUP_BYS),
@@ -103,6 +103,19 @@ export const viewSchema = z.object({
   density: choice(DENSITIES),
   collapsed: z.array(z.string()).optional().catch(undefined),
 });
+
+/** `.catch(undefined)` leaves the key with an undefined value, which `z.json()` rejects. */
+function withoutUndefined<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(withoutUndefined) as T;
+  if (typeof value !== "object" || value === null) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry !== undefined) out[key] = withoutUndefined(entry);
+  }
+  return out as T;
+}
+
+export const viewSchema = viewShape.transform(withoutUndefined);
 
 export type ViewState = z.output<typeof viewSchema>;
 

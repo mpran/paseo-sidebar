@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   EMPTY_LAYOUT,
   layoutSchema,
@@ -146,7 +147,30 @@ describe("viewSettings", () => {
   it("drops an unknown choice instead of rejecting the whole document", () => {
     expect(
       viewSettings.schema.parse({ expanded: ["folder:a"], mode: "kanban", density: 3 }),
-    ).toEqual({ expanded: ["folder:a"] });
+    ).toStrictEqual({ expanded: ["folder:a"] });
+  });
+
+  it("parses a document with unknown values into valid JSON", () => {
+    const stored = { mode: "kanban", groupBy: 7, density: "tiny", collapsed: "x" };
+    expect(() => z.json().parse(viewSettings.schema.parse(stored))).not.toThrow();
+  });
+
+  it("keeps the valid fields of a document with unknown values", () => {
+    const stored = {
+      expanded: ["folder:a"],
+      mode: "kanban",
+      groupBy: "status",
+      shownAbove: "sometimes",
+      folderStatus: "counts",
+      density: 3,
+      collapsed: ["section:focus:today"],
+    };
+    expect(viewSettings.schema.parse(stored)).toStrictEqual({
+      expanded: ["folder:a"],
+      groupBy: "status",
+      folderStatus: "counts",
+      collapsed: ["section:focus:today"],
+    });
   });
 });
 
