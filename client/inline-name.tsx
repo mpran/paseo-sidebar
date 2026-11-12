@@ -3,7 +3,7 @@ import { TextInput } from "@getpaseo/plugin/client/ui";
 import { useRef, useState } from "react";
 import { Platform, Text, View } from "react-native";
 import { FOLDER_NAME_MAX, validateName } from "../shared/layout";
-import { blockContextMenuProps } from "./web";
+import { blockContextMenuProps, windowHasFocus } from "./web";
 
 /**
  * In-place name editor: Enter saves, Escape cancels, blur saves. A blank or over-long name shows
@@ -73,7 +73,10 @@ export function InlineName({
           setError(length > FOLDER_NAME_MAX ? validateName(text) : null);
         }}
         onSubmitEditing={() => finish(false)}
-        onBlur={() => finish(true)}
+        onBlur={() => {
+          // Switching apps blurs the field too; keep editing until focus really moves.
+          if (windowHasFocus()) finish(true);
+        }}
         onKeyPress={(event) => {
           if (event.nativeEvent.key === "Escape") cancel();
         }}

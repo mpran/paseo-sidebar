@@ -37,7 +37,7 @@ interface DomPointerEvent {
   readonly target: unknown;
 }
 
-declare const document: Target;
+declare const document: Target & { hasFocus(): boolean };
 declare const window: Target;
 
 export const isWeb = Platform.OS === "web";
@@ -109,6 +109,11 @@ export function keyDownProps(handle: (event: KeyInput) => void): object {
 
 export function focusNode(node: unknown): void {
   asNode(node)?.focus({ preventScroll: false });
+}
+
+/** False while another window or app has focus, e.g. after Cmd-Tab. Always true on native. */
+export function windowHasFocus(): boolean {
+  return isWeb ? document.hasFocus() : true;
 }
 
 /** Calls `listener` on every pointer press in the document, before focus moves. Returns cleanup. */
