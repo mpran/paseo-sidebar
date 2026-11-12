@@ -617,9 +617,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [theme, compact, touch, dragEnabled],
   );
 
-  // The toolbar and the space below the tree take drops for the top level.
+  // The toolbar and the space below the tree take drops for the top level. The space below
+  // mounts only once the view state loads, hence `viewReady`.
   useEffect(() => {
-    if (!dragEnabled) return;
+    if (!dragEnabled || !viewReady) return;
     const cleanups = [
       [toolbar.current, TOOLBAR],
       [endArea.current, END],
@@ -634,7 +635,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     return () => {
       for (const cleanup of cleanups) cleanup();
     };
-  }, [dragEnabled, environment]);
+  }, [dragEnabled, viewReady, environment]);
 
   const dragging = drag !== null;
   useEffect(() => {
