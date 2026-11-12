@@ -5,7 +5,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { Platform, Pressable, Text, View } from "react-native";
 import { type DragSubject, dropVerdict } from "../shared/drop";
 import type { Size } from "../shared/geometry";
-import { type NavKey, navigate } from "../shared/keyboard";
+import { type NavKey, focusFromKeyboard, navigate } from "../shared/keyboard";
 import { EMPTY_LAYOUT, type Layout } from "../shared/layout";
 import { type MenuAction, menuFor, touchMenus } from "../shared/menu-items";
 import { type LayoutOp, newFolderId } from "../shared/ops";
@@ -35,6 +35,7 @@ import {
   isWeb,
   keyDownProps,
   watchDragEnd,
+  watchPointerDown,
 } from "./web";
 
 type NodeRow = Exclude<TreeRow, { kind: "empty" }>;
@@ -121,9 +122,26 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   // ---------------------------------------------------------------- focus
 
+  const pointerDownAt = useRef(0);
+  const programmaticFocus = useRef(false);
+  // The focus ring shows from Tab or arrow keys until the next pointer press.
+  useEffect(
+    () =>
+      watchPointerDown(() => {
+        pointerDownAt.current = Date.now();
+        setKeyboardActive(false);
+      }),
+    [],
+  );
+
   const focusRow = useCallback((key: string) => {
     setFocusedKey(key);
-    focusNode(nodes.current.get(`focus:${key}`));
+    programmaticFocus.current = true;
+    try {
+      focusNode(nodes.current.get(`focus:${key}`));
+    } finally {
+      programmaticFocus.current = false;
+    }
   }, []);
 
   const rowByKeyRef = useRef(rowByKey);
@@ -503,7 +521,6 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   const handlers = {
     press(row: NodeRow) {
-      setKeyboardActive(false);
       setFocusedKey(row.key);
       if (row.kind === "workspace") {
         const ref = entities.workspaceRefs.get(row.node.workspaceKey);
@@ -556,6 +573,14 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     },
     focused(key: string) {
       setFocusedKey(key);
+      if (
+        focusFromKeyboard({
+          now: Date.now(),
+          pointerDownAt: pointerDownAt.current,
+          programmatic: programmaticFocus.current,
+        })
+      )
+        setKeyboardActive(true);
     },
     blurred(key: string) {
       setFocusedKey((current) => (current === key ? null : current));

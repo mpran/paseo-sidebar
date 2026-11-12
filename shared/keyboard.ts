@@ -39,3 +39,18 @@ export function navigate(rows: readonly NavRow[], current: string | null, key: N
     }
   }
 }
+
+/** A focus this soon after a pointer press came from the press. */
+export const POINTER_FOCUS_MS = 300;
+
+/**
+ * Whether a row focus came from the keyboard (Tab, Shift+Tab), so the focus ring should show.
+ * Focus the view moves itself keeps whatever mode was active.
+ */
+export function focusFromKeyboard(input: {
+  now: number;
+  pointerDownAt: number;
+  programmatic: boolean;
+}): boolean {
+  return !input.programmatic && input.now - input.pointerDownAt > POINTER_FOCUS_MS;
+}

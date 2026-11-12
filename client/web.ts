@@ -111,6 +111,13 @@ export function focusNode(node: unknown): void {
   asNode(node)?.focus({ preventScroll: false });
 }
 
+/** Calls `listener` on every pointer press in the document, before focus moves. Returns cleanup. */
+export function watchPointerDown(listener: () => void): () => void {
+  if (!isWeb) return () => {};
+  document.addEventListener("pointerdown", listener, true);
+  return () => document.removeEventListener("pointerdown", listener, true);
+}
+
 /**
  * Calls `dismiss` on a press outside `node`, Escape, a resize or the window losing focus. Scrolls
  * elsewhere in the app don't dismiss; the view closes its menus when its own list scrolls.

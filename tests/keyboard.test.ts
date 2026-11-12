@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type NavRow, navigate } from "../shared/keyboard";
+import { POINTER_FOCUS_MS, type NavRow, focusFromKeyboard, navigate } from "../shared/keyboard";
 
 // folder a (expanded)
 //   project p (collapsed)
@@ -59,5 +59,26 @@ describe("navigate", () => {
     expect(navigate(rows, null, "ArrowDown")).toEqual({ type: "focus", key: "a" });
     expect(navigate(rows, "missing", "ArrowUp")).toEqual({ type: "focus", key: "a" });
     expect(navigate([], null, "ArrowDown")).toBeNull();
+  });
+});
+
+describe("focusFromKeyboard", () => {
+  it("treats focus with no recent pointer press as keyboard focus, e.g. Tab", () => {
+    expect(focusFromKeyboard({ now: 10_000, pointerDownAt: 0, programmatic: false })).toBe(true);
+  });
+
+  it("treats focus right after a pointer press as pointer focus", () => {
+    expect(focusFromKeyboard({ now: 10_000, pointerDownAt: 10_000 - 5, programmatic: false })).toBe(
+      false,
+    );
+  });
+
+  it("counts focus as keyboard again once the pointer press is old", () => {
+    const pointerDownAt = 10_000 - POINTER_FOCUS_MS - 1;
+    expect(focusFromKeyboard({ now: 10_000, pointerDownAt, programmatic: false })).toBe(true);
+  });
+
+  it("ignores focus the view moved itself", () => {
+    expect(focusFromKeyboard({ now: 10_000, pointerDownAt: 0, programmatic: true })).toBe(false);
   });
 });
