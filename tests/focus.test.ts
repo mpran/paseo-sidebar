@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { WorkspaceNode } from "../shared/tree";
 import {
   type SectionNode,
+  activeHold,
   captureHold,
   focusSections,
   indexTree,
   naturalSection,
+  nextHold,
   shortName,
 } from "../shared/views";
 import {
@@ -305,5 +307,31 @@ describe("held row", () => {
     const hold = captureHold(before[1]!, MIDNIGHT);
     const { sections } = focusSections(input([before[0]!]), hold);
     expect(titles(section(sections, "review"))).toEqual(["A"]);
+  });
+});
+
+describe("nextHold and activeHold", () => {
+  const review = ws("r", "brain", { indicator: "attention", statusEnteredAt: 100 });
+  const other = ws("o", "brain", { indicator: "needs_input", statusEnteredAt: 50 });
+  const held = captureHold(review, MIDNIGHT);
+
+  it("captures the newly opened workspace as it was before opening", () => {
+    expect(nextHold(null, key("r"), review, MIDNIGHT)).toEqual(held);
+  });
+
+  it("keeps the hold while the same workspace stays open", () => {
+    expect(nextHold(held, key("r"), { ...review, indicator: "done" }, MIDNIGHT)).toBe(held);
+  });
+
+  it("replaces it when another workspace opens", () => {
+    expect(nextHold(held, key("o"), other, MIDNIGHT)?.workspaceKey).toBe(key("o"));
+    expect(nextHold(held, key("o"), undefined, MIDNIGHT)).toBeNull();
+  });
+
+  it("keeps it while nothing is open, but applies it only to the open workspace", () => {
+    expect(nextHold(held, null, undefined, MIDNIGHT)).toBe(held);
+    expect(activeHold(held, null)).toBeNull();
+    expect(activeHold(held, key("o"))).toBeNull();
+    expect(activeHold(held, key("r"))).toBe(held);
   });
 });

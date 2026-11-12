@@ -307,6 +307,25 @@ export function captureHold(workspace: WorkspaceInfo, midnight: number): Hold | 
   };
 }
 
+/**
+ * The hold after `activeKey` became the open workspace. `before` is that workspace as the view
+ * last saw it, ahead of any read the opening triggers. Closing every workspace keeps the hold.
+ */
+export function nextHold(
+  previous: Hold | null,
+  activeKey: string | null,
+  before: WorkspaceInfo | undefined,
+  midnight: number,
+): Hold | null {
+  if (activeKey === null || previous?.workspaceKey === activeKey) return previous;
+  return before ? captureHold(before, midnight) : null;
+}
+
+/** The hold, only while its workspace is the open one. */
+export function activeHold(hold: Hold | null, activeKey: string | null): Hold | null {
+  return hold !== null && hold.workspaceKey === activeKey ? hold : null;
+}
+
 /** The workspace's own section, or the held one while that ranks higher. */
 export function focusSection(
   workspace: WorkspaceInfo,
