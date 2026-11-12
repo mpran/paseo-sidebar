@@ -4,12 +4,15 @@ import {
   layoutSchema,
   layoutSettings,
   validateLayout,
+  validateName,
+  viewSettings,
 } from "../shared/layout";
 
 const folder = (id: string, name: string, parentId: string | null = null) => ({
   id,
   name,
   parentId,
+  pinnedAt: null,
 });
 
 describe("layoutSchema", () => {
@@ -64,8 +67,65 @@ describe("layoutSchema", () => {
   });
 });
 
+describe("v1 documents", () => {
+  it("parse with pinnedAt defaulting to null and bare project id placements kept", () => {
+    const v1 = {
+      folders: [
+        { id: "a", name: "Fivetro", parentId: null },
+        { id: "b", name: "WarehouseNow", parentId: "a" },
+      ],
+      placements: { "proj-1": "b" },
+    };
+    expect(layoutSchema.parse(v1)).toEqual({
+      folders: [
+        { id: "a", name: "Fivetro", parentId: null, pinnedAt: null },
+        { id: "b", name: "WarehouseNow", parentId: "a", pinnedAt: null },
+      ],
+      placements: { "proj-1": "b" },
+    });
+  });
+
+  it("keeps a folder pin", () => {
+    const pinned = { ...folder("a", "Fivetro"), pinnedAt: "2026-11-12T00:00:00.000Z" };
+    expect(layoutSchema.parse({ folders: [pinned] }).folders[0]?.pinnedAt).toBe(
+      "2026-11-12T00:00:00.000Z",
+    );
+  });
+});
+
+describe("validateName", () => {
+  it("accepts a trimmed name", () => {
+    expect(validateName("  Fivetro ")).toBeNull();
+  });
+
+  it("rejects blank", () => {
+    expect(validateName("   ")).toBe("Name can't be blank");
+  });
+
+  it("rejects over 80 characters after trimming", () => {
+    expect(validateName("x".repeat(80))).toBeNull();
+    expect(validateName(` ${"x".repeat(81)} `)).toBe("Too long: 81/80 characters");
+  });
+});
+
 describe("layoutSettings", () => {
   it("is a host-scoped version 1 document named layout", () => {
     expect(layoutSettings).toMatchObject({ id: "layout", scope: "host", version: 1 });
+  });
+});
+
+describe("viewSettings", () => {
+  it("is a device-scoped version 1 document named view", () => {
+    expect(viewSettings).toMatchObject({ id: "view", scope: "device", version: 1 });
+  });
+
+  it("leaves expanded unset for a missing document so first run can apply defaults", () => {
+    expect(viewSettings.schema.parse({})).toEqual({});
+  });
+
+  it("parses saved row keys", () => {
+    expect(viewSettings.schema.parse({ expanded: ["folder:a"] })).toEqual({
+      expanded: ["folder:a"],
+    });
   });
 });

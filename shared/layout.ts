@@ -7,6 +7,7 @@ const folderSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1, "Enter a folder name").max(FOLDER_NAME_MAX),
   parentId: z.string().nullable(),
+  pinnedAt: z.string().nullable().default(null),
 });
 
 const layoutShape = z.object({
@@ -19,6 +20,14 @@ export type Layout = z.output<typeof layoutShape>;
 
 export const EMPTY_LAYOUT: Layout = { folders: [], placements: {} };
 
+export function validateName(name: string): string | null {
+  const trimmed = name.trim();
+  if (trimmed.length === 0) return "Name can't be blank";
+  if (trimmed.length > FOLDER_NAME_MAX)
+    return `Too long: ${trimmed.length}/${FOLDER_NAME_MAX} characters`;
+  return null;
+}
+
 export function validateLayout(layout: Layout): string[] {
   const issues: string[] = [];
   const ids = new Set<string>();
@@ -30,9 +39,9 @@ export function validateLayout(layout: Layout): string[] {
     if (folder.parentId !== null && !ids.has(folder.parentId))
       issues.push(`Folder ${folder.id} has a missing parent ${folder.parentId}`);
   }
-  for (const [projectId, folderId] of Object.entries(layout.placements)) {
+  for (const [projectKey, folderId] of Object.entries(layout.placements)) {
     if (!ids.has(folderId))
-      issues.push(`Project ${projectId} is placed in a missing folder ${folderId}`);
+      issues.push(`Project ${projectKey} is placed in a missing folder ${folderId}`);
   }
   const parentOf = new Map(layout.folders.map((folder) => [folder.id, folder.parentId]));
   for (const folder of layout.folders) {
@@ -62,3 +71,15 @@ export const layoutSettings = defineSettings({
 });
 
 export const layoutRpc = settingsRpc(layoutSettings.id);
+
+/** Row keys: folder:<id>, project:<refKey>, workspace:<refKey>. Unset until the first save. */
+export const viewSchema = z.object({ expanded: z.array(z.string()).optional() });
+
+export type ViewState = z.output<typeof viewSchema>;
+
+export const viewSettings = defineSettings({
+  id: "view",
+  scope: "device",
+  version: 1,
+  schema: viewSchema,
+});

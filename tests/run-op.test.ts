@@ -10,7 +10,10 @@ import {
 } from "../shared/run-op";
 
 const live = new Set(["p1"]);
-const initial: Layout = { folders: [{ id: "a", name: "Fivetro", parentId: null }], placements: {} };
+const initial: Layout = {
+  folders: [{ id: "a", name: "Fivetro", parentId: null, pinnedAt: null }],
+  placements: {},
+};
 
 function store(options: { conflicts?: number; onConflict?: (values: Layout) => Layout } = {}) {
   let revision = "r0";
