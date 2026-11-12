@@ -567,7 +567,7 @@ export const Row = memo(function Row({
       <Icon name="CornerDownRight" size={10} color={muted} />
     ) : null;
     secondary =
-      detail?.context != null ? (
+      detail && detail.context !== null ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}>
           {worker}
           <Text numberOfLines={1} selectable={false} style={secondaryText}>
