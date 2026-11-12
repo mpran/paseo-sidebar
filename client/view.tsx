@@ -13,7 +13,7 @@ import {
 import { type Confirmation, archiveConfirmation, deleteFolderConfirmation } from "../shared/confirm";
 import { type DragSubject, dropVerdict } from "../shared/drop";
 import type { Size } from "../shared/geometry";
-import { type NavKey, focusFromKeyboard, navigate } from "../shared/keyboard";
+import { type NavKey, POINTER_FOCUS_MS, focusFromKeyboard, navigate } from "../shared/keyboard";
 import { EMPTY_LAYOUT, GROUP_BYS, type GroupBy, type Layout, type ViewPrefs } from "../shared/layout";
 import {
   type ChoiceEntry,
@@ -41,6 +41,7 @@ import {
 } from "../shared/tree";
 import {
   type Hold,
+  type SectionNode,
   type ViewInput,
   activeHold,
   applyShownAbove,
@@ -105,6 +106,7 @@ const TOOLBAR = "toolbar";
 const END = "end";
 const NO_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 const NO_ROWS: TreeRow[] = [];
+const NO_SECTIONS: SectionNode[] = [];
 const FLASH_MS = 1600;
 const GROUP_LABELS: Record<GroupBy, string> = {
   folder: "Folder",
@@ -207,7 +209,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     () => (mode === "open" ? openGroups(viewInput, prefs.groupBy) : null),
     [mode, viewInput, prefs.groupBy],
   );
-  const sections = focus?.sections ?? groups ?? [];
+  const sections = focus?.sections ?? groups ?? NO_SECTIONS;
   const counts = useMemo(
     () =>
       prefs.folderStatus === "counts" && mode !== "open"
@@ -629,8 +631,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   useEffect(() => {
     const key = pendingScroll.current;
     if (key === null || !rowByKey.has(key)) return;
-    pendingScroll.current = null;
-    const timer = setTimeout(() => scrollToRow(key), 0);
+    const timer = setTimeout(() => {
+      pendingScroll.current = null;
+      scrollToRow(key);
+    }, 0);
     return () => clearTimeout(timer);
   }, [rowByKey, scrollToRow]);
 
@@ -692,7 +696,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       }
       setMenu(null);
       setPicker(null);
-      const keyboard = keyboardRef.current;
+      // Enter or Space on the focused button; a click lands right after its pointer press.
+      const keyboard = isWeb && Date.now() - pointerDownAt.current > POINTER_FOCUS_MS;
       if (touch || !button) {
         setChoice({ kind, anchor: null, keyboard });
         return;
@@ -1227,7 +1232,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       renderedRows.push(newFolderRow(row.depth + 1));
   };
   for (const row of sectionRows) renderRow(row);
-  if (mode === "focus" && sectionRows.length > 0)
+  if (mode === "focus" && sectionRows.length > 0 && treeRows.length > 0)
     renderedRows.push(<Divider key="divider" label="Folders" theme={theme} />);
   if (edit?.kind === "new" && edit.parentId === null && mode !== "open")
     renderedRows.push(newFolderRow(0));
@@ -1395,6 +1400,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const choiceTitle = choice?.kind === "mode" ? "View" : "Display";
   const choiceList = choice ? (
     <ChoiceList
+      key={choice.kind}
       title={null}
       entries={choiceEntries}
       theme={theme}
@@ -1435,6 +1441,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
               accessibilityState={{ checked }}
               onPress={() => setPrefs({ groupBy })}
               style={(state) => ({
+                flexShrink: 1,
+                minWidth: 0,
                 height: compact ? 28 : 20,
                 paddingHorizontal: compact ? 8 : 6,
                 borderRadius: 5,
@@ -1443,6 +1451,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
               })}
             >
               <Text
+                numberOfLines={1}
                 selectable={false}
                 style={{
                   color: checked ? theme.colors.foreground : muted,
@@ -1454,8 +1463,12 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             </Pressable>
           );
         })}
-        <View style={{ flex: 1 }} />
-        <Text selectable={false} style={{ color: muted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
+        <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 4 }} />
+        <Text
+          numberOfLines={1}
+          selectable={false}
+          style={{ flexShrink: 0, color: muted, fontSize: 11, fontVariant: ["tabular-nums"] }}
+        >
           {openCount(entities.workspaces)} open
         </Text>
       </View>
@@ -1539,15 +1552,17 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                   },
                 })
               : null}
-            {toolbarIcon({
-              icon: "SlidersHorizontal",
-              label: "Display preferences",
-              open: choice?.kind === "display",
-              register: (node) => {
-                displayButton.current = node;
-              },
-              onPress: () => openChoice("display", displayButton.current),
-            })}
+            {displayMenu(prefs, touch).length === 0
+              ? null
+              : toolbarIcon({
+                  icon: "SlidersHorizontal",
+                  label: "Display preferences",
+                  open: choice?.kind === "display",
+                  register: (node) => {
+                    displayButton.current = node;
+                  },
+                  onPress: () => openChoice("display", displayButton.current),
+                })}
           </>
         )}
       </View>
@@ -1720,11 +1735,12 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       ) : null}
       {choice && choiceList ? (
         touch || !choice.anchor ? (
-          <Sheet title={choiceTitle} onClose={() => closeChoice(false)}>
+          <Sheet key={choice.kind} title={choiceTitle} onClose={() => closeChoice(false)}>
             {choiceList}
           </Sheet>
         ) : (
           <Popover
+            key={choice.kind}
             anchor={choice.anchor}
             bounds={size}
             theme={theme}
