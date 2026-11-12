@@ -17,6 +17,7 @@ import {
   folderOptions,
   parentFolderName,
   rowKey,
+  staleOpen,
 } from "../shared/tree";
 import { InlineName } from "./inline-name";
 import { type Anchor, FolderPickerList, MenuList, Popover, Sheet } from "./menu";
@@ -450,6 +451,13 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   const editRef = useRef(edit);
   editRef.current = edit;
+
+  // A menu or edit whose row went away would otherwise block keyboard nav and drag for good.
+  useEffect(() => {
+    const stale = staleOpen(rowByKey, menu?.key ?? null, edit);
+    if (stale.menu) setMenu(null);
+    if (stale.edit) setEdit(null);
+  }, [rowByKey, menu, edit]);
   const cancelEdit = useCallback((fromBlur: boolean) => {
     const current = editRef.current;
     setEdit(null);

@@ -16,6 +16,7 @@ import {
   folderOptions,
   parentFolderName,
   rowKey,
+  staleOpen,
 } from "../shared/tree";
 
 const key = (id: string) => JSON.stringify(["mac", id]);
@@ -431,5 +432,38 @@ describe("parentFolderName", () => {
   it("names the parent or the top level", () => {
     expect(parentFolderName(layout, "c")).toBe("fivetro");
     expect(parentFolderName(layout, "a")).toBe("Top level");
+  });
+});
+
+describe("staleOpen", () => {
+  const present = new Set([rowKey("folder", "a"), rowKey("workspace", "w1")]);
+
+  it("keeps a menu and an edit whose rows are still there", () => {
+    expect(
+      staleOpen(present, rowKey("folder", "a"), { kind: "workspace", key: rowKey("workspace", "w1") }),
+    ).toEqual({ menu: false, edit: false });
+  });
+
+  it("flags a menu whose row went away", () => {
+    expect(staleOpen(present, rowKey("folder", "gone"), null)).toEqual({ menu: true, edit: false });
+  });
+
+  it("flags a rename whose row went away", () => {
+    expect(staleOpen(present, null, { kind: "folder", key: rowKey("folder", "gone") })).toEqual({
+      menu: false,
+      edit: true,
+    });
+  });
+
+  it("flags a new subfolder whose parent went away", () => {
+    expect(staleOpen(present, null, { kind: "new", parentId: "gone" }).edit).toBe(true);
+    expect(staleOpen(present, null, { kind: "new", parentId: "a" }).edit).toBe(false);
+  });
+
+  it("never flags a new top-level folder", () => {
+    expect(staleOpen(new Set(), null, { kind: "new", parentId: null })).toEqual({
+      menu: false,
+      edit: false,
+    });
   });
 });

@@ -102,6 +102,29 @@ export function rowKey(kind: "folder" | "project" | "workspace" | "empty", id: s
   return `${kind}:${id}`;
 }
 
+/** An inline edit: a rename keyed by its row, or a new folder under `parentId`. */
+export type EditTarget =
+  | { kind: "folder" | "workspace"; key: string }
+  | { kind: "new"; parentId: string | null };
+
+/**
+ * Whether the row behind an open menu, or behind an inline edit (the renamed row or the parent
+ * folder of a new one), is no longer rendered.
+ */
+export function staleOpen(
+  present: { has(key: string): boolean },
+  menuKey: string | null,
+  edit: EditTarget | null,
+): { menu: boolean; edit: boolean } {
+  let editKey: string | null = null;
+  if (edit?.kind === "new") editKey = edit.parentId === null ? null : rowKey("folder", edit.parentId);
+  else if (edit) editKey = edit.key;
+  return {
+    menu: menuKey !== null && !present.has(menuKey),
+    edit: editKey !== null && !present.has(editKey),
+  };
+}
+
 function compareText(left: string, right: string): number {
   return left.localeCompare(right, undefined, { sensitivity: "base", numeric: true });
 }
