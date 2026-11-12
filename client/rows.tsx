@@ -47,6 +47,7 @@ export interface RowEnvironment {
   openMenuAtPoint(row: NodeRow, point: ContextMenuPoint): void;
   openMenuFromButton(row: NodeRow, button: View | null): void;
   focused(key: string): void;
+  blurred(key: string): void;
   register(key: string, node: View | null): void;
   dragStart(subject: DragSubject, key: string): void;
   dragEnd(): void;
@@ -515,6 +516,7 @@ export const Row = memo(function Row({
         focusable={tabbable}
         disabled={editing}
         onFocus={() => env.focused(row.key)}
+        onBlur={() => env.blurred(row.key)}
         onPress={() => env.press(row)}
         onLongPress={compact ? () => env.longPress(row) : undefined}
         onHoverIn={() => setHovered(true)}

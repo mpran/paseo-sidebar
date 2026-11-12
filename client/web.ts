@@ -221,3 +221,14 @@ export function attachDropTarget(
     element.removeEventListener("drop", onDrop);
   };
 }
+
+/** Ends our drag state even if the source row unmounted mid-drag. Returns cleanup. */
+export function watchDragEnd(end: () => void): () => void {
+  if (!isWeb) return () => {};
+  document.addEventListener("dragend", end, true);
+  document.addEventListener("drop", end, false);
+  return () => {
+    document.removeEventListener("dragend", end, true);
+    document.removeEventListener("drop", end, false);
+  };
+}

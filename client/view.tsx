@@ -33,6 +33,7 @@ import {
   focusNode,
   isWeb,
   keyDownProps,
+  watchDragEnd,
 } from "./web";
 
 type NodeRow = Exclude<TreeRow, { kind: "empty" }>;
@@ -47,6 +48,7 @@ type Edit =
   | { kind: "new"; parentId: string | null };
 
 const NAV_KEYS = new Set<string>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
+const SHEET_CLOSE_MS = 350;
 const TOOLBAR = "toolbar";
 const END = "end";
 
@@ -330,15 +332,23 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       setMenu(null);
       const opensEditor = action === "rename" || action === "move" || action === "newSubfolder";
       if (opened?.keyboard && !opensEditor) refocus(row.key);
+      // On touch the menu is a sheet; let it finish closing before a field takes focus or the
+      // next sheet presents.
+      const next = (start: () => void) => {
+        if (compact) setTimeout(start, SHEET_CLOSE_MS);
+        else start();
+      };
       switch (row.kind) {
         case "folder": {
           const folder = row.node;
           if (action === "newSubfolder") {
             reveal(folder.id);
-            setEdit({ kind: "new", parentId: folder.id });
+            next(() => setEdit({ kind: "new", parentId: folder.id }));
           } else if (action === "rename")
-            setEdit({ kind: "folder", key: row.key, folderId: folder.id, initial: folder.name });
-          else if (action === "move") openPicker(row);
+            next(() =>
+              setEdit({ kind: "folder", key: row.key, folderId: folder.id, initial: folder.name }),
+            );
+          else if (action === "move") next(() => openPicker(row));
           else if (action === "pin")
             void runLayout({ type: "pinFolder", folderId: folder.id, pinned: !folder.pinned });
           else if (action === "delete") {
@@ -357,7 +367,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           if (action === "newWorkspace") {
             const ref = entities.projectRefs.get(project.projectKey);
             if (ref) navigation.openProject(ref);
-          } else if (action === "move") openPicker(row);
+          } else if (action === "move") next(() => openPicker(row));
           else if (action === "removeFromFolder")
             void moveTo(
               { kind: "project", key: project.projectKey, name: project.name, folderId: project.folderId },
@@ -368,12 +378,14 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         case "workspace": {
           const workspace = row.node;
           if (action === "rename")
-            setEdit({
-              kind: "workspace",
-              key: row.key,
-              workspaceKey: workspace.workspaceKey,
-              initial: workspace.title,
-            });
+            next(() =>
+              setEdit({
+                kind: "workspace",
+                key: row.key,
+                workspaceKey: workspace.workspaceKey,
+                initial: workspace.title,
+              }),
+            );
           else if (action === "pin")
             void workspaceAction(workspace.workspaceKey, "Couldn't change the pin", (handle) =>
               handle.setPinned(!workspace.pinned),
@@ -394,6 +406,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       }
     },
     [
+      compact,
       entities.projectRefs,
       moveTo,
       navigation,
@@ -526,6 +539,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     focused(key: string) {
       setFocusedKey(key);
     },
+    blurred(key: string) {
+      setFocusedKey((current) => (current === key ? null : current));
+    },
     register(key: string, node: View | null) {
       if (node) nodes.current.set(key, node);
       else nodes.current.delete(key);
@@ -575,6 +591,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       openMenuAtPoint: (row, point) => latest.current.openMenuAtPoint(row, point),
       openMenuFromButton: (row, button) => latest.current.openMenuFromButton(row, button),
       focused: (key) => latest.current.focused(key),
+      blurred: (key) => latest.current.blurred(key),
       register: (key, node) => latest.current.register(key, node),
       dragStart: (subject, key) => latest.current.dragStart(subject, key),
       dragEnd: () => latest.current.dragEnd(),
@@ -604,6 +621,13 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       for (const cleanup of cleanups) cleanup();
     };
   }, [dragEnabled, environment]);
+
+  const dragging = drag !== null;
+  useEffect(() => {
+    if (!dragging) return;
+    // Drops call dragEnd themselves; this covers a drop elsewhere or an unmounted source.
+    return watchDragEnd(() => setTimeout(() => environment.dragEnd(), 0));
+  }, [dragging, environment]);
 
   // ---------------------------------------------------------------- render
 
