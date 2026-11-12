@@ -1,5 +1,5 @@
 {
   "id": "custom-folders",
   "name": "Custom Folders",
-  "requirements": { "paseo": ">=0.11.2" }
+  "requirements": { "paseo": ">=0.16.0-beta.2" }
 }
