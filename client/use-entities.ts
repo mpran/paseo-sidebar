@@ -6,7 +6,15 @@ import {
   useWorkspaces,
 } from "@getpaseo/plugin/client";
 import { useMemo } from "react";
-import { decodeAgent, decodeWorkspace, encodeAgent, encodeWorkspace } from "../shared/entities";
+import {
+  decodeAgent,
+  decodeAgentTitles,
+  decodeWorkspace,
+  encodeAgent,
+  encodeAgentTitle,
+  encodeWorkspace,
+  hasSearchableTitle,
+} from "../shared/entities";
 import type { AgentInfo, ProjectInfo, WorkspaceInfo } from "../shared/tree";
 
 export interface Entities {
@@ -83,4 +91,19 @@ export function useEntities(): Entities {
     }),
     [fromProjects, fromWorkspaces, agents],
   );
+}
+
+const NO_TITLES: ReadonlyMap<string, readonly string[]> = new Map();
+
+/**
+ * Workspace ref key → its agents' titles, for search. One group per agent carries only the
+ * workspace key and title, so status and activity updates don't change the result. Off while
+ * the query is empty: the hook then matches nothing and returns a constant.
+ */
+export function useAgentTitles(enabled: boolean): ReadonlyMap<string, readonly string[]> {
+  const groups = useAgents({
+    where: (agent) => enabled && hasSearchableTitle(agent),
+    groupBy: (agent) => ({ key: agent.ref.key, title: encodeAgentTitle(agent) }),
+  });
+  return useMemo(() => (groups.length === 0 ? NO_TITLES : decodeAgentTitles(groups)), [groups]);
 }

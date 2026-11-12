@@ -21,6 +21,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { DragSubject } from "../shared/drop";
+import { highlightSegments } from "../shared/search";
 import { type Indicator, dotStyle } from "../shared/status";
 import type { TreeRow } from "../shared/tree";
 import {
@@ -246,6 +247,30 @@ function Avatar({ name, seed, theme }: { name: string; seed: string; theme: Plug
   );
 }
 
+// ------------------------------------------------------------------ search highlight
+
+/** `text` with the parts matching `terms` in the accent color at medium weight. */
+function Highlighted({
+  text,
+  terms,
+  theme,
+}: {
+  text: string;
+  terms: readonly string[] | null;
+  theme: PluginTheme;
+}): ReactNode {
+  if (!terms) return text;
+  return highlightSegments(text, terms).map((segment, index) =>
+    segment.match ? (
+      <Text key={index} style={{ color: theme.colors.accent, fontWeight: "500" }}>
+        {segment.text}
+      </Text>
+    ) : (
+      segment.text
+    ),
+  );
+}
+
 // ------------------------------------------------------------------ rows
 
 export interface RowProps {
@@ -259,13 +284,17 @@ export interface RowProps {
   drop: DropVerdict | null;
   /** Replaces the label while renaming. */
   editor?: ReactNode;
+  /** Search terms to highlight when this row matches the query, else null. */
+  highlight: readonly string[] | null;
+  /** Agent titles shown under a workspace that matches only through its agents. */
+  agentLines: readonly string[] | null;
 }
 
 function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
-function accessibleLabel(row: NodeRow): string {
+function accessibleLabel(row: NodeRow, agentLines: readonly string[] | null): string {
   const status = row.aggregate ? `, ${row.aggregate.replace("_", " ")} inside` : "";
   switch (row.kind) {
     case "folder":
@@ -279,6 +308,7 @@ function accessibleLabel(row: NodeRow): string {
       if (node.projectName) parts.push(`project ${node.projectName}`);
       if (node.pinned) parts.push("pinned");
       if (node.workers.length > 0) parts.push(plural(node.workers.length, "worker"));
+      for (const title of agentLines ?? []) parts.push(`agent ${title}`);
       return parts.join(", ") + status;
     }
   }
@@ -293,6 +323,8 @@ export const Row = memo(function Row({
   dragging,
   drop,
   editor,
+  highlight,
+  agentLines,
 }: RowProps) {
   const env = useRowEnvironment();
   const { theme, compact, touch } = env;
@@ -392,7 +424,7 @@ export const Row = memo(function Row({
           fontWeight: row.kind === "folder" ? "500" : "400",
         }}
       >
-        {rowName(row)}
+        <Highlighted text={rowName(row)} terms={highlight} theme={theme} />
       </Text>
       {(row.kind === "folder" && row.node.pinned) || workspace?.pinned ? (
         <Icon name="Pin" size={11} color={muted} />
@@ -421,11 +453,26 @@ export const Row = memo(function Row({
           selectable={false}
           style={{ flexShrink: 1, color: muted, fontSize: 11, lineHeight: 14 }}
         >
-          {[workspace.branch, ...extras].filter(Boolean).join(" · ")}
+          {workspace.branch ? (
+            <Highlighted text={workspace.branch} terms={highlight} theme={theme} />
+          ) : null}
+          {extras.length > 0 ? `${workspace.branch ? " · " : ""}${extras.join(" · ")}` : null}
         </Text>
       </View>
     );
   }
+  const agentText = agentLines?.map((title) => (
+    <View key={title} style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}>
+      <Icon name="Bot" size={10} color={muted} />
+      <Text
+        numberOfLines={1}
+        selectable={false}
+        style={{ flexShrink: 1, color: muted, fontSize: 11, lineHeight: 14 }}
+      >
+        <Highlighted text={title} terms={highlight} theme={theme} />
+      </Text>
+    </View>
+  ));
 
   let count: number | null = null;
   if (row.kind === "folder") count = row.node.projectCount;
@@ -510,7 +557,7 @@ export const Row = memo(function Row({
       <Pressable
         ref={(node) => env.register(`focus:${row.key}`, node)}
         accessibilityRole="button"
-        accessibilityLabel={accessibleLabel(row)}
+        accessibilityLabel={accessibleLabel(row, agentLines)}
         accessibilityState={{
           expanded: row.expandable ? row.expanded : undefined,
           selected,
@@ -567,6 +614,7 @@ export const Row = memo(function Row({
         <View style={{ flex: 1, minWidth: 0 }}>
           {editing ? editor : label}
           {secondary}
+          {agentText}
         </View>
         {editing ? null : trail}
         {kebab}

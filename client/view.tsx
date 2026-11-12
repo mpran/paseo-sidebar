@@ -1,14 +1,21 @@
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { usePaseo } from "@getpaseo/plugin/client";
-import { Icon, Loading, ScrollView, copyText } from "@getpaseo/plugin/client/ui";
+import { Icon, Loading, ScrollView, TextInput, copyText } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import {
+  type TextInput as NativeTextInput,
+  Platform,
+  Pressable,
+  Text,
+  View,
+} from "react-native";
 import { type DragSubject, dropVerdict } from "../shared/drop";
 import type { Size } from "../shared/geometry";
 import { type NavKey, focusFromKeyboard, navigate } from "../shared/keyboard";
 import { EMPTY_LAYOUT, type Layout } from "../shared/layout";
 import { type MenuAction, menuFor, touchMenus } from "../shared/menu-items";
 import { type LayoutOp, newFolderId } from "../shared/ops";
+import { searchTerms, searchTree, withOverrides } from "../shared/search";
 import {
   TOP_LEVEL,
   type TreeRow,
@@ -23,7 +30,7 @@ import { InlineName } from "./inline-name";
 import { type Anchor, FolderPickerList, MenuList, Popover, Sheet } from "./menu";
 import { EmptyRow, INDENT, Row, RowContext, type RowEnvironment, rowName } from "./rows";
 import { Toast, useViewToast } from "./toast";
-import { useEntities } from "./use-entities";
+import { useAgentTitles, useEntities } from "./use-entities";
 import { useLayout } from "./use-layout";
 import { useViewState } from "./use-view-state";
 import {
@@ -35,6 +42,7 @@ import {
   isWeb,
   keyDownProps,
   watchDragEnd,
+  watchFindShortcut,
   watchPointerDown,
 } from "./web";
 
@@ -53,6 +61,7 @@ const NAV_KEYS = new Set<string>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRig
 const SHEET_CLOSE_MS = 350;
 const TOOLBAR = "toolbar";
 const END = "end";
+const NO_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -78,9 +87,66 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const { expanded, setExpanded, expand, ready: viewReady } = useViewState(layout);
   const tree = useMemo(
     () => buildTree(layout, entities.projects, entities.workspaces, entities.agents),
-    [layout, entities],
+    [layout, entities.projects, entities.workspaces, entities.agents],
   );
-  const rows = useMemo(() => flattenTree(tree, expanded), [tree, expanded]);
+  const treeRef = useRef(tree);
+  treeRef.current = tree;
+
+  // ---------------------------------------------------------------- search
+
+  const [query, setQuery] = useState("");
+  // The terms decide the result, so a typed space doesn't re-render every row.
+  const termsKey = searchTerms(query).join("\n");
+  const terms = useMemo(() => (termsKey === "" ? [] : termsKey.split("\n")), [termsKey]);
+  const searching = terms.length > 0;
+  const agentTitles = useAgentTitles(searching);
+  const search = useMemo(() => searchTree(tree, terms, agentTitles), [tree, terms, agentTitles]);
+  // Rows toggled while searching. They belong to one query and never reach the saved state.
+  const [overrides, setOverrides] = useState<{
+    terms: string;
+    open: ReadonlyMap<string, boolean>;
+  }>({ terms: "", open: NO_OVERRIDES });
+  const searchOpen = overrides.terms === termsKey ? overrides.open : NO_OVERRIDES;
+  // Forget them once the query changes, so retyping it later starts from the search expansion.
+  useEffect(
+    () =>
+      setOverrides((previous) =>
+        previous.terms === termsKey || previous.open.size === 0
+          ? previous
+          : { terms: termsKey, open: NO_OVERRIDES },
+      ),
+    [termsKey],
+  );
+  const visibleExpanded = useMemo(
+    () => (search.expanded ? withOverrides(search.expanded, searchOpen) : expanded),
+    [search.expanded, searchOpen, expanded],
+  );
+  const termsRef = useRef(termsKey);
+  termsRef.current = termsKey;
+  const override = useCallback((keys: readonly string[], open: boolean) => {
+    const current = termsRef.current;
+    setOverrides((previous) => {
+      const next = new Map(previous.terms === current ? previous.open : NO_OVERRIDES);
+      for (const key of keys) next.set(key, open);
+      return { terms: current, open: next };
+    });
+  }, []);
+  const setRowExpanded = useCallback(
+    (key: string, open: boolean) => {
+      if (termsRef.current === "") setExpanded(key, open);
+      else override([key], open);
+    },
+    [setExpanded, override],
+  );
+  const expandRows = useCallback(
+    (keys: readonly string[]) => {
+      if (termsRef.current === "") expand(keys);
+      else override(keys, true);
+    },
+    [expand, override],
+  );
+
+  const rows = useMemo(() => flattenTree(search.tree, visibleExpanded), [search.tree, visibleExpanded]);
   const nodeRows = useMemo(
     () => rows.filter((row): row is NodeRow => row.kind !== "empty"),
     [rows],
@@ -108,6 +174,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   const root = useRef<View | null>(null);
   const toolbar = useRef<View | null>(null);
+  const searchInput = useRef<NativeTextInput | null>(null);
   const endArea = useRef<View | null>(null);
   const nodes = useRef(new Map<string, View | null>());
   const dragRef = useRef<{ subject: DragSubject; key: string } | null>(null);
@@ -202,9 +269,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         keys.push(rowKey("folder", current));
         current = layoutRef.current.folders.find((folder) => folder.id === current)?.parentId ?? null;
       }
-      if (keys.length > 0) expand(keys);
+      if (keys.length > 0) expandRows(keys);
     },
-    [expand],
+    [expandRows],
   );
 
   const moveTo = useCallback(
@@ -496,12 +563,17 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       if (edit || menu || picker) return;
       const key = focusedKey;
       const row = key ? rowByKey.get(key) : undefined;
+      if (event.key === "ArrowUp" && key !== null && key === nodeRows[0]?.key) {
+        event.preventDefault();
+        searchInput.current?.focus();
+        return;
+      }
       if (NAV_KEYS.has(event.key)) {
         event.preventDefault();
         setKeyboardActive(true);
         const action = navigate(nodeRows, key, event.key as NavKey);
         if (action?.type === "focus") focusRow(action.key);
-        else if (action?.type === "toggle") setExpanded(action.key, action.expanded);
+        else if (action?.type === "toggle") setRowExpanded(action.key, action.expanded);
         return;
       }
       if (!row) return;
@@ -514,7 +586,19 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         openMenuForKeyboard(row);
       }
     },
-    [edit, menu, picker, focusedKey, rowByKey, nodeRows, focusRow, setExpanded, editable, select, openMenuForKeyboard],
+    [
+      edit,
+      menu,
+      picker,
+      focusedKey,
+      rowByKey,
+      nodeRows,
+      focusRow,
+      setRowExpanded,
+      editable,
+      select,
+      openMenuForKeyboard,
+    ],
   );
 
   // ---------------------------------------------------------------- row environment
@@ -525,11 +609,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       if (row.kind === "workspace") {
         const ref = entities.workspaceRefs.get(row.node.workspaceKey);
         if (ref) navigation.openWorkspace(ref);
-      } else setExpanded(row.key, !row.expanded);
+      } else setRowExpanded(row.key, !row.expanded);
     },
     toggle(row: NodeRow) {
       setFocusedKey(row.key);
-      setExpanded(row.key, !row.expanded);
+      setRowExpanded(row.key, !row.expanded);
     },
     longPress(row: NodeRow) {
       setMenu({ key: row.key, anchor: null, keyboard: false });
@@ -674,6 +758,29 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     return watchDragEnd(() => setTimeout(() => environment.dragEnd(), 0));
   }, [dragging, environment]);
 
+  // ---------------------------------------------------------------- search field
+
+  useEffect(() => watchFindShortcut(root.current, () => searchInput.current?.focus()), []);
+
+  const openFirstMatch = () => {
+    const ref = search.firstWorkspace ? entities.workspaceRefs.get(search.firstWorkspace) : undefined;
+    if (ref) navigation.openWorkspace(ref);
+  };
+  const onSearchKey = (event: { nativeEvent: { key: string }; preventDefault(): void }) => {
+    const key = event.nativeEvent.key;
+    if (key === "Escape") {
+      event.preventDefault();
+      if (query !== "") setQuery("");
+      else searchInput.current?.blur();
+    } else if (key === "ArrowDown") {
+      const first = nodeRows[0];
+      if (!first) return;
+      event.preventDefault();
+      setKeyboardActive(true);
+      focusRow(first.key);
+    }
+  };
+
   // ---------------------------------------------------------------- render
 
   const muted = theme.colors.foregroundMuted;
@@ -740,6 +847,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         menuOpen={menu?.key === row.key}
         dragging={drag?.key === row.key}
         drop={dropOn(row.key)}
+        highlight={search.matches.has(row.key) ? terms : null}
+        agentLines={search.agentLines.get(row.key) ?? null}
         editor={
           editing ? (
             <InlineName
@@ -756,6 +865,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     if (edit?.kind === "new" && row.kind === "folder" && edit.parentId === row.node.id && row.expanded)
       renderedRows.push(newFolderRow(row.depth + 1));
   }
+  if (searching && rows.length === 0)
+    renderedRows.push(<EmptyRow key="no-matches" depth={0} label="No matches" theme={theme} />);
 
   const menuRow = menu ? rowByKey.get(menu.key) : undefined;
   const menuEntries = menuRow
@@ -878,11 +989,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 8,
+          gap: 6,
           height: compact ? 40 : 32,
           marginTop: 4,
           marginHorizontal: 4,
-          paddingLeft: 12,
+          paddingLeft: 4,
           paddingRight: 4,
           borderRadius: 6,
           borderWidth: 1,
@@ -899,9 +1010,72 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           </View>
         ) : (
           <>
-            <Text selectable={false} style={{ color: muted, fontSize: 11 }}>
-              Folders
-            </Text>
+            <View
+              style={{
+                flex: 1,
+                minWidth: 0,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                height: compact ? 32 : 24,
+                paddingLeft: 8,
+                paddingRight: 2,
+                borderRadius: 6,
+                backgroundColor: theme.colors.surface1,
+              }}
+            >
+              <Icon name="Search" size={12} color={muted} />
+              <TextInput
+                ref={searchInput}
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Search"
+                placeholderTextColor={muted}
+                accessibilityLabel="Search folders, projects, workspaces and agents"
+                autoCapitalize="none"
+                autoCorrect={false}
+                spellCheck={false}
+                returnKeyType="search"
+                submitBehavior="submit"
+                blurOnSubmit={false}
+                onFocus={() => {
+                  setMenu(null);
+                  setPicker(null);
+                }}
+                onKeyPress={onSearchKey}
+                onSubmitEditing={openFirstMatch}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  height: "100%",
+                  paddingVertical: 0,
+                  paddingHorizontal: 0,
+                  color: theme.colors.foreground,
+                  fontSize: compact ? 14 : 12,
+                  ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : {}),
+                }}
+              />
+              {query !== "" ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear search"
+                  focusable={false}
+                  hitSlop={6}
+                  onPress={() => {
+                    setQuery("");
+                    searchInput.current?.focus();
+                  }}
+                  style={{
+                    width: compact ? 28 : 20,
+                    height: compact ? 28 : 20,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Icon name="X" size={12} color={muted} />
+                </Pressable>
+              ) : null}
+            </View>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="New folder"

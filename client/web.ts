@@ -1,4 +1,5 @@
 import { Platform } from "react-native";
+import { isFindShortcut } from "../shared/keyboard";
 
 // Web-only DOM access lives here. Every export is a no-op on iOS and Android. The plugin
 // typechecks without the DOM library, so declare only what this module touches.
@@ -29,6 +30,9 @@ interface DomDragEvent {
 interface DomKeyEvent {
   readonly key: string;
   readonly shiftKey: boolean;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
   readonly target: unknown;
   preventDefault(): void;
   stopPropagation(): void;
@@ -39,6 +43,7 @@ interface DomPointerEvent {
 
 declare const document: Target & { hasFocus(): boolean };
 declare const window: Target;
+declare const navigator: { readonly userAgent?: string; readonly platform?: string } | undefined;
 
 export const isWeb = Platform.OS === "web";
 
@@ -247,4 +252,31 @@ export function watchDragEnd(end: () => void): () => void {
     document.removeEventListener("dragend", end, true);
     document.removeEventListener("drop", end, false);
   };
+}
+
+/** Same test as Paseo's own mac-user-agent check. */
+function isMac(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return (
+    /Macintosh|Mac OS|iPhone|iPad|iPod/i.test(navigator.userAgent ?? "") ||
+    /Mac|iPhone|iPad|iPod/i.test(navigator.platform ?? "")
+  );
+}
+
+/**
+ * Calls `onFind` on Cmd+F (macOS) or Ctrl+F while focus is inside `node`. Listens on the window
+ * in the capture phase, ahead of Paseo's document-level Find for the chat pane. Returns cleanup.
+ */
+export function watchFindShortcut(node: unknown, onFind: () => void): () => void {
+  if (!isWeb) return () => {};
+  const mac = isMac();
+  const onKey = (event: DomKeyEvent) => {
+    if (!isFindShortcut(event, mac)) return;
+    if (!(asNode(node)?.contains(event.target) ?? false)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onFind();
+  };
+  window.addEventListener("keydown", onKey, true);
+  return () => window.removeEventListener("keydown", onKey, true);
 }
