@@ -1,152 +1,368 @@
 import type { Layout } from "./layout";
 import { descendantIds } from "./ops";
-
-export type WorkspaceStatus = "needs_input" | "failed" | "running" | "attention" | "done";
+import { resolvePlacement } from "./placement";
+import { type Indicator, worstIndicator } from "./status";
 
 export interface ProjectInfo {
-  id: string;
+  /** Project ref key. */
+  key: string;
   name: string;
 }
 
 export interface WorkspaceInfo {
-  id: string;
-  projectId: string;
+  /** Workspace ref key. */
+  key: string;
+  projectKey: string;
   name: string;
-  status: WorkspaceStatus;
+  title: string | null;
+  branch: string | null;
+  pinnedAt: string | null;
+  indicator: Indicator;
+  indicatorLabel: string | null;
+  /** Ref key of the root agent's parent agent, or null. */
+  parentAgentKey: string | null;
+  archiving: boolean;
 }
 
-export type TreeNode =
-  | { kind: "folder"; id: string; name: string; children: TreeNode[] }
-  | { kind: "project"; id: string; name: string; workspaces: WorkspaceInfo[] };
+export interface AgentInfo {
+  key: string;
+  workspaceKey: string;
+}
+
+export interface FolderNode {
+  kind: "folder";
+  key: string;
+  id: string;
+  name: string;
+  parentId: string | null;
+  pinned: boolean;
+  children: (FolderNode | ProjectNode)[];
+  projectCount: number;
+  status: Indicator | null;
+}
+
+export interface ProjectNode {
+  kind: "project";
+  key: string;
+  projectKey: string;
+  name: string;
+  folderId: string | null;
+  workspaces: WorkspaceNode[];
+  workspaceCount: number;
+  status: Indicator | null;
+}
+
+export interface WorkspaceNode {
+  kind: "workspace";
+  key: string;
+  workspaceKey: string;
+  projectKey: string;
+  title: string;
+  branch: string | null;
+  pinned: boolean;
+  indicator: Indicator;
+  indicatorLabel: string | null;
+  /** The worker's own project name when it differs from its coordinator's, else null. */
+  projectName: string | null;
+  workers: WorkspaceNode[];
+  /** Most urgent indicator among nested workers, excluding this workspace. */
+  workersStatus: Indicator | null;
+}
+
+export type TreeNode = FolderNode | ProjectNode | WorkspaceNode;
+
+interface RowBase {
+  key: string;
+  depth: number;
+  parentKey: string | null;
+  /** Depths of the coordinator groups this row sits in; each draws a guide line. */
+  guides: number[];
+  expandable: boolean;
+  expanded: boolean;
+  /** Aggregate dot for a collapsed row, else null. */
+  aggregate: Indicator | null;
+}
 
 export type TreeRow =
-  | { kind: "folder"; key: string; depth: number; id: string; name: string; expanded: boolean }
-  | {
-      kind: "project";
-      key: string;
-      depth: number;
-      id: string;
-      name: string;
-      expanded: boolean;
-      workspaceCount: number;
-    }
-  | {
-      kind: "workspace";
-      key: string;
-      depth: number;
-      id: string;
-      name: string;
-      status: WorkspaceStatus;
-    };
+  | (RowBase & { kind: "folder"; node: FolderNode })
+  | (RowBase & { kind: "project"; node: ProjectNode })
+  | (RowBase & { kind: "workspace"; node: WorkspaceNode })
+  | (RowBase & { kind: "empty"; label: string });
 
 export interface FolderOption {
   id: string | null;
   name: string;
   depth: number;
+  current: boolean;
 }
 
-export function rowKey(kind: "folder" | "project" | "workspace", id: string): string {
+export const TOP_LEVEL = "Top level";
+
+export function rowKey(kind: "folder" | "project" | "workspace" | "empty", id: string): string {
   return `${kind}:${id}`;
 }
 
-function byName(left: { id: string; name: string }, right: { id: string; name: string }) {
+function compareText(left: string, right: string): number {
+  return left.localeCompare(right, undefined, { sensitivity: "base", numeric: true });
+}
+
+function compareFolders(
+  left: Layout["folders"][number],
+  right: Layout["folders"][number],
+): number {
+  const pinned = Number(right.pinnedAt !== null) - Number(left.pinnedAt !== null);
+  return pinned || compareText(left.name, right.name) || left.id.localeCompare(right.id);
+}
+
+function compareWorkspaces(left: WorkspaceNode, right: WorkspaceNode): number {
+  const pinned = Number(right.pinned) - Number(left.pinned);
   return (
-    left.name.localeCompare(right.name, undefined, { sensitivity: "base" }) ||
-    left.id.localeCompare(right.id)
+    pinned ||
+    compareText(left.title, right.title) ||
+    left.workspaceKey.localeCompare(right.workspaceKey)
   );
+}
+
+function sortedChildFolders(layout: Layout, parentId: string | null) {
+  return layout.folders.filter((folder) => folder.parentId === parentId).sort(compareFolders);
+}
+
+function subtreeStatus(node: WorkspaceNode): Indicator | null {
+  return worstIndicator(node.indicator, node.workersStatus);
 }
 
 export function buildTree(
   layout: Layout,
   projects: readonly ProjectInfo[],
   workspaces: readonly WorkspaceInfo[],
-): TreeNode[] {
+  agents: readonly AgentInfo[],
+): (FolderNode | ProjectNode)[] {
   const folderIds = new Set(layout.folders.map((folder) => folder.id));
-  const workspacesByProject = new Map<string, WorkspaceInfo[]>();
-  for (const workspace of workspaces) {
-    const list = workspacesByProject.get(workspace.projectId) ?? [];
-    list.push(workspace);
-    workspacesByProject.set(workspace.projectId, list);
+  const liveKeys = projects.map((project) => project.key);
+  const projectName = new Map(projects.map((project) => [project.key, project.name]));
+
+  // A ref key wins over a legacy v1 id that resolves to the same project.
+  const folderOfProject = new Map<string, string>();
+  for (const [placementKey, folderId] of Object.entries(layout.placements)) {
+    if (!folderIds.has(folderId)) continue;
+    const resolved = resolvePlacement(placementKey, liveKeys);
+    if (resolved === null) continue;
+    if (placementKey === resolved || !folderOfProject.has(resolved))
+      folderOfProject.set(resolved, folderId);
   }
-  const parentOfProject = (projectId: string): string | null => {
-    const target = layout.placements[projectId];
-    return target !== undefined && folderIds.has(target) ? target : null;
+
+  const active = new Map(
+    workspaces.filter((item) => !item.archiving).map((item) => [item.key, item]),
+  );
+  const agentWorkspace = new Map(agents.map((item) => [item.key, item.workspaceKey]));
+  const directCoordinator = (item: WorkspaceInfo): string | null => {
+    if (item.parentAgentKey === null) return null;
+    const coordinator = agentWorkspace.get(item.parentAgentKey);
+    return coordinator !== undefined && coordinator !== item.key && active.has(coordinator)
+      ? coordinator
+      : null;
   };
-  const childrenOf = (parentId: string | null): TreeNode[] => {
-    const folders: TreeNode[] = layout.folders
-      .filter((folder) => folder.parentId === parentId)
-      .sort(byName)
-      .map((folder) => ({
+  const inCycle = (item: WorkspaceInfo): boolean => {
+    const seen = new Set<string>();
+    let current = directCoordinator(item);
+    while (current !== null && !seen.has(current)) {
+      if (current === item.key) return true;
+      seen.add(current);
+      const next = active.get(current);
+      current = next ? directCoordinator(next) : null;
+    }
+    return false;
+  };
+
+  const workersOf = new Map<string, WorkspaceInfo[]>();
+  const rootsOf = new Map<string, WorkspaceInfo[]>();
+  for (const item of active.values()) {
+    const coordinator = inCycle(item) ? null : directCoordinator(item);
+    const bucket = coordinator === null ? rootsOf : workersOf;
+    const bucketKey = coordinator ?? item.projectKey;
+    const list = bucket.get(bucketKey) ?? [];
+    list.push(item);
+    bucket.set(bucketKey, list);
+  }
+
+  const workspaceNode = (item: WorkspaceInfo, coordinatorProject: string | null): WorkspaceNode => {
+    const workers = (workersOf.get(item.key) ?? [])
+      .map((worker) => workspaceNode(worker, item.projectKey))
+      .sort(compareWorkspaces);
+    return {
+      kind: "workspace",
+      key: rowKey("workspace", item.key),
+      workspaceKey: item.key,
+      projectKey: item.projectKey,
+      title: item.title ?? item.name,
+      branch: item.branch,
+      pinned: item.pinnedAt !== null,
+      indicator: item.indicator,
+      indicatorLabel: item.indicatorLabel,
+      projectName:
+        coordinatorProject !== null && coordinatorProject !== item.projectKey
+          ? (projectName.get(item.projectKey) ?? null)
+          : null,
+      workers,
+      workersStatus: workers.reduce<Indicator | null>(
+        (status, worker) => worstIndicator(status, subtreeStatus(worker)),
+        null,
+      ),
+    };
+  };
+  const countWorkspaces = (nodes: readonly WorkspaceNode[]): number =>
+    nodes.reduce((total, node) => total + 1 + countWorkspaces(node.workers), 0);
+
+  const projectNode = (project: ProjectInfo): ProjectNode => {
+    const roots = (rootsOf.get(project.key) ?? [])
+      .map((item) => workspaceNode(item, null))
+      .sort(compareWorkspaces);
+    return {
+      kind: "project",
+      key: rowKey("project", project.key),
+      projectKey: project.key,
+      name: project.name,
+      folderId: folderOfProject.get(project.key) ?? null,
+      workspaces: roots,
+      workspaceCount: countWorkspaces(roots),
+      status: roots.reduce<Indicator | null>(
+        (status, node) => worstIndicator(status, subtreeStatus(node)),
+        null,
+      ),
+    };
+  };
+  const sortedProjects = projects
+    .slice()
+    .sort((left, right) => compareText(left.name, right.name) || left.key.localeCompare(right.key));
+
+  const childrenOf = (parentId: string | null): (FolderNode | ProjectNode)[] => {
+    const folders = sortedChildFolders(layout, parentId).map((folder): FolderNode => {
+      const children = childrenOf(folder.id);
+      return {
         kind: "folder",
+        key: rowKey("folder", folder.id),
         id: folder.id,
         name: folder.name,
-        children: childrenOf(folder.id),
-      }));
-    const placed: TreeNode[] = projects
-      .filter((project) => parentOfProject(project.id) === parentId)
-      .slice()
-      .sort(byName)
-      .map((project) => ({
-        kind: "project",
-        id: project.id,
-        name: project.name,
-        workspaces: (workspacesByProject.get(project.id) ?? []).slice().sort(byName),
-      }));
+        parentId: folder.parentId,
+        pinned: folder.pinnedAt !== null,
+        children,
+        projectCount: children.reduce(
+          (total, child) => total + (child.kind === "folder" ? child.projectCount : 1),
+          0,
+        ),
+        status: children.reduce<Indicator | null>(
+          (status, child) => worstIndicator(status, child.status),
+          null,
+        ),
+      };
+    });
+    const placed = sortedProjects
+      .filter((project) => (folderOfProject.get(project.key) ?? null) === parentId)
+      .map(projectNode);
     return [...folders, ...placed];
   };
   return childrenOf(null);
 }
 
-export function flattenTree(nodes: readonly TreeNode[], expanded: ReadonlySet<string>): TreeRow[] {
+export function flattenTree(
+  nodes: readonly (FolderNode | ProjectNode)[],
+  expanded: ReadonlySet<string>,
+): TreeRow[] {
   const rows: TreeRow[] = [];
-  const visit = (node: TreeNode, depth: number) => {
-    const key = rowKey(node.kind, node.id);
-    const isExpanded = expanded.has(key);
-    if (node.kind === "folder") {
-      rows.push({ kind: "folder", key, depth, id: node.id, name: node.name, expanded: isExpanded });
-      if (isExpanded) for (const child of node.children) visit(child, depth + 1);
-      return;
-    }
+  const empty = (parentKey: string, depth: number, label: string) =>
     rows.push({
-      kind: "project",
-      key,
+      kind: "empty",
+      key: rowKey("empty", parentKey),
       depth,
-      id: node.id,
-      name: node.name,
+      parentKey,
+      guides: [],
+      expandable: false,
+      expanded: false,
+      aggregate: null,
+      label,
+    });
+
+  const visitWorkspace = (
+    node: WorkspaceNode,
+    depth: number,
+    parentKey: string,
+    guides: number[],
+  ) => {
+    const expandable = node.workers.length > 0;
+    const isExpanded = expandable && expanded.has(node.key);
+    rows.push({
+      kind: "workspace",
+      key: node.key,
+      depth,
+      parentKey,
+      guides,
+      expandable,
       expanded: isExpanded,
-      workspaceCount: node.workspaces.length,
+      aggregate: expandable && !isExpanded ? node.workersStatus : null,
+      node,
     });
     if (!isExpanded) return;
-    for (const workspace of node.workspaces) {
-      rows.push({
-        kind: "workspace",
-        key: rowKey("workspace", workspace.id),
-        depth: depth + 1,
-        id: workspace.id,
-        name: workspace.name,
-        status: workspace.status,
-      });
-    }
+    for (const worker of node.workers)
+      visitWorkspace(worker, depth + 1, node.key, [...guides, depth]);
   };
-  for (const node of nodes) visit(node, 0);
+
+  const visit = (node: FolderNode | ProjectNode, depth: number, parentKey: string | null) => {
+    const isExpanded = expanded.has(node.key);
+    const base = {
+      key: node.key,
+      depth,
+      parentKey,
+      guides: [],
+      expandable: true,
+      expanded: isExpanded,
+      aggregate: isExpanded ? null : node.status,
+    };
+    if (node.kind === "folder") {
+      rows.push({ ...base, kind: "folder", node });
+      if (!isExpanded) return;
+      if (node.children.length === 0) empty(node.key, depth + 1, "Empty folder");
+      for (const child of node.children) visit(child, depth + 1, node.key);
+      return;
+    }
+    rows.push({ ...base, kind: "project", node });
+    if (!isExpanded) return;
+    if (node.workspaces.length === 0) empty(node.key, depth + 1, "No active workspaces");
+    for (const workspace of node.workspaces) visitWorkspace(workspace, depth + 1, node.key, []);
+  };
+  for (const node of nodes) visit(node, 0, null);
   return rows;
 }
 
-export function folderOptions(layout: Layout, excludeSubtreeOf?: string): FolderOption[] {
+/** First run: every folder expanded, projects and coordinators collapsed. */
+export function defaultExpanded(layout: Layout): Set<string> {
+  return new Set(layout.folders.map((folder) => rowKey("folder", folder.id)));
+}
+
+/** "Top level", then every folder in tree order, indented by depth. */
+export function folderOptions(
+  layout: Layout,
+  options: { current: string | null; exclude?: string },
+): FolderOption[] {
   const excluded = new Set<string>();
-  if (excludeSubtreeOf !== undefined) {
-    excluded.add(excludeSubtreeOf);
-    for (const id of descendantIds(layout, excludeSubtreeOf)) excluded.add(id);
+  if (options.exclude !== undefined) {
+    excluded.add(options.exclude);
+    for (const id of descendantIds(layout, options.exclude)) excluded.add(id);
   }
-  const options: FolderOption[] = [{ id: null, name: "Top level", depth: 0 }];
+  const result: FolderOption[] = [
+    { id: null, name: TOP_LEVEL, depth: 0, current: options.current === null },
+  ];
   const visit = (parentId: string | null, depth: number) => {
-    for (const folder of layout.folders
-      .filter((candidate) => candidate.parentId === parentId && !excluded.has(candidate.id))
-      .sort(byName)) {
-      options.push({ id: folder.id, name: folder.name, depth });
+    for (const folder of sortedChildFolders(layout, parentId)) {
+      if (excluded.has(folder.id)) continue;
+      result.push({ id: folder.id, name: folder.name, depth, current: folder.id === options.current });
       visit(folder.id, depth + 1);
     }
   };
-  visit(null, 0);
-  return options;
+  visit(null, 1);
+  return result;
+}
+
+export function parentFolderName(layout: Layout, folderId: string): string {
+  const parentId = layout.folders.find((folder) => folder.id === folderId)?.parentId ?? null;
+  return layout.folders.find((folder) => folder.id === parentId)?.name ?? TOP_LEVEL;
 }
