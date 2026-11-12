@@ -5,6 +5,8 @@ import { defaultExpanded } from "../shared/tree";
 import { DEFAULT_COLLAPSED } from "../shared/views";
 
 const SAVE_DELAY_MS = 300;
+const SAVE_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 150;
 
 /**
  * The device `view` document: expanded rows, collapsed section headers, the view mode and the
@@ -49,19 +51,39 @@ export function useViewState(layout: Layout) {
   );
 
   const pending = useRef<ViewState | null>(null);
+  const saving = useRef<Promise<void>>(Promise.resolve());
+  /**
+   * Saves the latest document, one save at a time. A refused save (a stale revision while the
+   * previous save's result hasn't rendered yet) retries with the newest revision; if it still
+   * fails, the document stays pending for the next change or load.
+   */
   const flush = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
-    const next = pending.current;
-    pending.current = null;
-    const settingsState = latest.current;
-    if (next === null || (settingsState.status !== "ready" && settingsState.status !== "invalid"))
-      return;
-    void settingsState.save(next, settingsState.revision);
+    if (pending.current === null) return;
+    saving.current = saving.current.then(async () => {
+      const next = pending.current;
+      if (next === null) return;
+      for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt += 1) {
+        if (attempt > 0) await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        // Read after any wait: a re-render may have brought a newer revision.
+        const state = latest.current;
+        if (state.status !== "ready" && state.status !== "invalid") return;
+        const saved = await state.save(next, state.revision).catch(() => false);
+        if (saved) {
+          if (pending.current === next) pending.current = null;
+          return;
+        }
+      }
+    });
   }, []);
 
   // Switching views or closing the sidebar inside the debounce still saves.
   useEffect(() => flush, [flush]);
+  // A change made before the document loaded saves once it has.
+  useEffect(() => {
+    if (settings.status === "ready" || settings.status === "invalid") flush();
+  }, [settings.status, flush]);
 
   const update = useCallback(
     (patch: ViewState) => {
