@@ -937,7 +937,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             }
           : menuRow.kind === "project"
             ? { kind: "project", placed: menuRow.node.folderId !== null }
-            : { kind: "workspace", pinned: menuRow.node.pinned, branch: menuRow.node.branch },
+            : menuRow.kind === "workspace"
+              ? { kind: "workspace", pinned: menuRow.node.pinned, branch: menuRow.node.branch }
+              : { kind: "project", placed: false },
       ).filter(
         (entry) =>
           editable ||

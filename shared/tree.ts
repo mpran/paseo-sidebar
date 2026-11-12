@@ -2,6 +2,7 @@ import type { Layout } from "./layout";
 import { descendantIds } from "./ops";
 import { resolvePlacement } from "./placement";
 import { type Indicator, worstIndicator } from "./status";
+import type { SectionNode } from "./views";
 
 export interface ProjectInfo {
   /** Project ref key. */
@@ -112,6 +113,7 @@ export type TreeRow =
   | (RowBase & { kind: "folder"; node: FolderNode })
   | (RowBase & { kind: "project"; node: ProjectNode })
   | (RowBase & { kind: "workspace"; node: WorkspaceNode })
+  | (RowBase & { kind: "section"; node: SectionNode })
   | (RowBase & { kind: "empty"; label: string });
 
 export interface FolderOption {

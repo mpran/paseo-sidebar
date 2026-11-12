@@ -18,7 +18,7 @@ export function searchTerms(query: string): string[] {
   return [...new Set(foldCase(query).split(/\s+/).filter((term) => term !== ""))];
 }
 
-function contains(text: string | null, term: string): boolean {
+export function contains(text: string | null, term: string): boolean {
   return text !== null && foldCase(text).includes(term);
 }
 
@@ -36,7 +36,7 @@ export interface SearchResult {
 }
 
 /** Fewest agent titles, picked greedily, that contain every term in `missing`; null if none do. */
-function coveringAgents(titles: readonly string[], missing: readonly string[]): string[] | null {
+export function coveringAgents(titles: readonly string[], missing: readonly string[]): string[] | null {
   const folded = titles.map(foldCase);
   const picked: string[] = [];
   let left = missing;

@@ -1,8 +1,10 @@
 import { type Indicator, worstIndicator } from "./status";
 import type { GroupBy, ShownAbove } from "./layout";
+import { contains, coveringAgents } from "./search";
 import {
   type FolderNode,
   type ProjectNode,
+  type TreeRow,
   type WorkspaceDetail,
   type WorkspaceInfo,
   type WorkspaceNode,
@@ -727,4 +729,111 @@ export function countsSummary(counts: StatusCounts): string {
   return countEntries(counts)
     .map(({ kind, count }) => COUNT_WORDS[kind](count))
     .join(" · ");
+}
+
+// ------------------------------------------------------------------ rows and search
+
+/**
+ * Section headers at depth 0 and their workspaces below. `isOpen` decides headers and
+ * coordinators; a coordinator's workers sit one level deeper with a guide line.
+ */
+export function flattenSections(
+  sections: readonly SectionNode[],
+  isOpen: (key: string) => boolean,
+): TreeRow[] {
+  const rows: TreeRow[] = [];
+  const visit = (node: WorkspaceNode, depth: number, parentKey: string, guides: number[]) => {
+    const expandable = node.workers.length > 0;
+    const expanded = expandable && isOpen(node.key);
+    rows.push({
+      kind: "workspace",
+      key: node.key,
+      depth,
+      parentKey,
+      guides,
+      expandable,
+      expanded,
+      aggregate: expandable && !expanded ? node.workersStatus : null,
+      node,
+    });
+    if (!expanded) return;
+    for (const worker of node.workers) visit(worker, depth + 1, node.key, [...guides, depth]);
+  };
+  for (const section of sections) {
+    const expanded = isOpen(section.key);
+    rows.push({
+      kind: "section",
+      key: section.key,
+      depth: 0,
+      parentKey: null,
+      guides: [],
+      expandable: true,
+      expanded,
+      aggregate: null,
+      node: section,
+    });
+    if (!expanded) continue;
+    for (const node of section.children) visit(node, 1, section.key, []);
+  }
+  return rows;
+}
+
+export interface SectionSearch {
+  sections: readonly SectionNode[];
+  /** Headers and coordinators shown expanded while searching; null when the query is empty. */
+  expanded: ReadonlySet<string> | null;
+  /** Row keys whose own text matches every term. */
+  matches: ReadonlySet<string>;
+  /** Row key → agent titles that make a row match. */
+  agentLines: ReadonlyMap<string, readonly string[]>;
+  /** Workspace ref key of the first matching row. */
+  firstWorkspace: string | null;
+}
+
+/**
+ * Focus sections or All open groups filtered to `terms` (from `searchTerms`). Each term must
+ * match the row's title, branch, context line, project name or one of its agents' titles.
+ * Headers stay above their remaining rows; a coordinator stays to reach a matching worker.
+ */
+export function searchSections(
+  sections: readonly SectionNode[],
+  terms: readonly string[],
+  agentTitles: ReadonlyMap<string, readonly string[]>,
+  index: TreeIndex,
+): SectionSearch {
+  const matches = new Set<string>();
+  const agentLines = new Map<string, readonly string[]>();
+  if (terms.length === 0)
+    return { sections, expanded: null, matches, agentLines, firstWorkspace: null };
+  const expanded = new Set<string>();
+  let firstWorkspace: string | null = null;
+
+  const visit = (node: WorkspaceNode): WorkspaceNode | null => {
+    const fields = [
+      node.title,
+      node.branch,
+      node.detail?.context ?? null,
+      index.projectName.get(node.projectKey) ?? null,
+    ];
+    const missing = terms.filter((term) => !fields.some((field) => contains(field, term)));
+    const agents =
+      missing.length === 0 ? [] : coveringAgents(agentTitles.get(node.workspaceKey) ?? [], missing);
+    const self = agents !== null;
+    if (self) {
+      matches.add(node.key);
+      if (agents.length > 0) agentLines.set(node.key, agents);
+      firstWorkspace ??= node.workspaceKey;
+    }
+    const workers = node.workers.flatMap((worker) => visit(worker) ?? []);
+    if (workers.length > 0) expanded.add(node.key);
+    return self || workers.length > 0 ? { ...node, workers } : null;
+  };
+
+  const filtered = sections.flatMap((section) => {
+    const children = section.children.flatMap((node) => visit(node) ?? []);
+    if (children.length === 0) return [];
+    expanded.add(section.key);
+    return [{ ...section, children, count: countRows(children) }];
+  });
+  return { sections: filtered, expanded, matches, agentLines, firstWorkspace };
 }

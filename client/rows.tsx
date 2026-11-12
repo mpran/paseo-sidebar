@@ -69,7 +69,8 @@ function useRowEnvironment(): RowEnvironment {
 }
 
 export function rowName(row: NodeRow): string {
-  return row.kind === "workspace" ? row.node.title : row.node.name;
+  if (row.kind === "workspace") return row.node.title;
+  return row.kind === "section" ? row.node.label : row.node.name;
 }
 
 // ------------------------------------------------------------------ status dots
@@ -311,6 +312,8 @@ function accessibleLabel(row: NodeRow, agentLines: readonly string[] | null): st
       for (const title of agentLines ?? []) parts.push(`agent ${title}`);
       return parts.join(", ") + status;
     }
+    case "section":
+      return `${row.node.label}, ${plural(row.node.count, "workspace")}`;
   }
 }
 
@@ -402,6 +405,7 @@ export const Row = memo(function Row({
     lead = <Icon name={row.expanded ? "FolderOpen" : "Folder"} size={14} color={muted} />;
   else if (row.kind === "project")
     lead = <Avatar name={row.node.name} seed={row.node.projectKey} theme={theme} />;
+  else if (row.kind === "section") lead = <Icon name={row.node.icon} size={13} color={muted} />;
   else
     lead = (
       <StatusDot
