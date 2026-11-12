@@ -46,6 +46,9 @@ function ws(
     indicatorLabel: "Done",
     parentAgentKey: null,
     archiving: false,
+    statusEnteredAt: null,
+    lastPromptAt: null,
+    createdAt: null,
     ...options,
   };
 }

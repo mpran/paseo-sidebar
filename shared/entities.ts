@@ -15,6 +15,9 @@ export interface WorkspaceFields {
   readonly indicatorLabel: string | null;
   readonly parentAgent: { readonly key: string } | null;
   readonly archivingAt: string | null;
+  readonly statusEnteredAt: string | null;
+  readonly lastPromptAt: string | null;
+  readonly createdAt: string | null;
 }
 
 type EncodedWorkspace = [
@@ -27,6 +30,9 @@ type EncodedWorkspace = [
   string | null,
   string | null,
   boolean,
+  string | null,
+  string | null,
+  string | null,
 ];
 
 export function encodeWorkspace(workspace: WorkspaceFields): string {
@@ -40,13 +46,35 @@ export function encodeWorkspace(workspace: WorkspaceFields): string {
     workspace.indicatorLabel,
     workspace.parentAgent?.key ?? null,
     workspace.archivingAt !== null,
+    workspace.statusEnteredAt,
+    workspace.lastPromptAt,
+    workspace.createdAt,
   ];
   return JSON.stringify(fields);
 }
 
+/** Milliseconds since the epoch, or null for a missing or unparsable ISO time. */
+function parseTime(value: string | null): number | null {
+  if (value === null) return null;
+  const time = Date.parse(value);
+  return Number.isNaN(time) ? null : time;
+}
+
 export function decodeWorkspace(key: string, encoded: string): WorkspaceInfo {
-  const [projectKey, name, title, branch, pinnedAt, indicator, indicatorLabel, parentAgentKey, archiving] =
-    JSON.parse(encoded) as EncodedWorkspace;
+  const [
+    projectKey,
+    name,
+    title,
+    branch,
+    pinnedAt,
+    indicator,
+    indicatorLabel,
+    parentAgentKey,
+    archiving,
+    statusEnteredAt,
+    lastPromptAt,
+    createdAt,
+  ] = JSON.parse(encoded) as EncodedWorkspace;
   return {
     key,
     projectKey,
@@ -58,6 +86,9 @@ export function decodeWorkspace(key: string, encoded: string): WorkspaceInfo {
     indicatorLabel,
     parentAgentKey,
     archiving,
+    statusEnteredAt: parseTime(statusEnteredAt),
+    lastPromptAt: parseTime(lastPromptAt),
+    createdAt: parseTime(createdAt),
   };
 }
 

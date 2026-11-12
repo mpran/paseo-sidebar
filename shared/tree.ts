@@ -22,6 +22,11 @@ export interface WorkspaceInfo {
   /** Ref key of the root agent's parent agent, or null. */
   parentAgentKey: string | null;
   archiving: boolean;
+  /** Epoch ms of the workspace's last status change, or null. */
+  statusEnteredAt: number | null;
+  /** Epoch ms of the last user prompt, or null. */
+  lastPromptAt: number | null;
+  createdAt: number | null;
 }
 
 export interface AgentInfo {

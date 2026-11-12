@@ -24,6 +24,9 @@ describe("workspace encoding", () => {
       indicatorLabel: "Needs input",
       parentAgent: ref("a1"),
       archivingAt: null,
+      statusEnteredAt: "2026-11-12T10:00:00.000Z",
+      lastPromptAt: "2026-11-12T09:30:00.000Z",
+      createdAt: "2026-11-01T08:00:00.000Z",
     };
     expect(decodeWorkspace(snapshot.ref.key, encodeWorkspace(snapshot))).toEqual({
       key: ref("w1").key,
@@ -36,10 +39,13 @@ describe("workspace encoding", () => {
       indicatorLabel: "Needs input",
       parentAgentKey: ref("a1").key,
       archiving: false,
+      statusEnteredAt: Date.parse("2026-11-12T10:00:00.000Z"),
+      lastPromptAt: Date.parse("2026-11-12T09:30:00.000Z"),
+      createdAt: Date.parse("2026-11-01T08:00:00.000Z"),
     });
   });
 
-  it("keeps nulls and marks archiving workspaces", () => {
+  it("keeps nulls, drops unparsable times and marks archiving workspaces", () => {
     const snapshot = {
       ref: ref("w2"),
       project: ref("p1"),
@@ -51,6 +57,9 @@ describe("workspace encoding", () => {
       indicatorLabel: null,
       parentAgent: null,
       archivingAt: "2026-11-12T00:00:00.000Z",
+      statusEnteredAt: null,
+      lastPromptAt: null,
+      createdAt: "not a date",
     };
     expect(decodeWorkspace(snapshot.ref.key, encodeWorkspace(snapshot))).toMatchObject({
       title: null,
@@ -59,6 +68,9 @@ describe("workspace encoding", () => {
       indicatorLabel: null,
       parentAgentKey: null,
       archiving: true,
+      statusEnteredAt: null,
+      lastPromptAt: null,
+      createdAt: null,
     });
   });
 
@@ -74,6 +86,9 @@ describe("workspace encoding", () => {
       indicatorLabel: "Running",
       parentAgent: null,
       archivingAt: null,
+      statusEnteredAt: "2026-11-12T10:00:00.000Z",
+      lastPromptAt: null,
+      createdAt: null,
     });
     expect(encodeWorkspace(make())).toBe(encodeWorkspace(make()));
   });
