@@ -25,22 +25,27 @@ export function useViewState(layout: Layout) {
   const current = useRef(expanded);
   current.current = expanded;
 
-  const persist = useCallback((next: ReadonlySet<string>) => {
+  const pending = useRef<ReadonlySet<string> | null>(null);
+  const flush = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      timer.current = null;
-      const state = latest.current;
-      if (state.status !== "ready" && state.status !== "invalid") return;
-      void state.save({ expanded: [...next] }, state.revision);
-    }, SAVE_DELAY_MS);
+    timer.current = null;
+    const next = pending.current;
+    pending.current = null;
+    const state = latest.current;
+    if (next === null || (state.status !== "ready" && state.status !== "invalid")) return;
+    void state.save({ expanded: [...next] }, state.revision);
   }, []);
-
-  useEffect(
-    () => () => {
+  const persist = useCallback(
+    (next: ReadonlySet<string>) => {
+      pending.current = next;
       if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(flush, SAVE_DELAY_MS);
     },
-    [],
+    [flush],
   );
+
+  // Switching views or closing the sidebar inside the debounce still saves.
+  useEffect(() => flush, [flush]);
 
   const update = useCallback(
     (change: (draft: Set<string>) => void) => {
