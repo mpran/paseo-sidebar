@@ -1,0 +1,233 @@
+import { Platform } from "react-native";
+
+// Web-only DOM access lives here. Every export is a no-op on iOS and Android. The plugin
+// typechecks without the DOM library, so declare only what this module touches.
+
+type Listener = (event: never) => void;
+interface Target {
+  addEventListener(type: string, listener: Listener, capture?: boolean): void;
+  removeEventListener(type: string, listener: Listener, capture?: boolean): void;
+}
+interface DomNode extends Target {
+  contains(node: unknown): boolean;
+  focus(options?: { preventScroll?: boolean }): void;
+  draggable: boolean;
+}
+interface DataTransfer {
+  effectAllowed: string;
+  dropEffect: string;
+  setData(format: string, data: string): void;
+}
+interface DomDragEvent {
+  readonly target: unknown;
+  readonly relatedTarget: unknown;
+  readonly dataTransfer: DataTransfer | null;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+interface DomKeyEvent {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly target: unknown;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+interface DomPointerEvent {
+  readonly target: unknown;
+}
+
+declare const document: Target;
+declare const window: Target;
+
+export const isWeb = Platform.OS === "web";
+
+function asNode(node: unknown): DomNode | null {
+  if (!isWeb || typeof node !== "object" || node === null) return null;
+  return "addEventListener" in node && "contains" in node ? (node as DomNode) : null;
+}
+
+export interface ContextMenuPoint {
+  x: number;
+  y: number;
+  /** Opened with Shift+F10 or the menu key rather than the mouse. */
+  keyboard: boolean;
+}
+
+/**
+ * Props for a React Native view that opens our own menu on right-click. `onContextMenu` is
+ * web-only and untyped in React Native, the same way Paseo's context-menu.tsx uses it.
+ */
+export function contextMenuProps(open: (point: ContextMenuPoint) => void): object {
+  if (!isWeb) return {};
+  return {
+    onContextMenu(event: {
+      clientX?: number;
+      clientY?: number;
+      button?: number;
+      preventDefault?: () => void;
+      stopPropagation?: () => void;
+    }) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      open({ x: event.clientX ?? 0, y: event.clientY ?? 0, keyboard: event.button !== 2 });
+    },
+  };
+}
+
+/** Suppresses the browser menu on a view without opening ours, e.g. the inline input. */
+export function blockContextMenuProps(): object {
+  if (!isWeb) return {};
+  return { onContextMenu: (event: { stopPropagation?: () => void }) => event.stopPropagation?.() };
+}
+
+export interface KeyInput {
+  key: string;
+  shiftKey: boolean;
+  preventDefault(): void;
+}
+
+/** Keyboard events bubble from the focused row to the view that receives these props. */
+export function keyDownProps(handle: (event: KeyInput) => void): object {
+  if (!isWeb) return {};
+  return {
+    onKeyDown(event: DomKeyEvent) {
+      handle({
+        key: event.key,
+        shiftKey: event.shiftKey,
+        preventDefault: () => {
+          event.preventDefault();
+          event.stopPropagation();
+        },
+      });
+    },
+  };
+}
+
+export function focusNode(node: unknown): void {
+  asNode(node)?.focus({ preventScroll: false });
+}
+
+/**
+ * Calls `dismiss` on a press outside `node`, Escape, a scroll outside `node`, a resize or the
+ * window losing focus. Returns cleanup.
+ */
+export function watchDismiss(node: unknown, dismiss: () => void): () => void {
+  if (!isWeb) return () => {};
+  const inside = (target: unknown) => asNode(node)?.contains(target) ?? false;
+  const onPointer = (event: DomPointerEvent) => {
+    if (!inside(event.target)) dismiss();
+  };
+  const onKey = (event: DomKeyEvent) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    dismiss();
+  };
+  const onScroll = (event: DomPointerEvent) => {
+    if (!inside(event.target)) dismiss();
+  };
+  document.addEventListener("pointerdown", onPointer, true);
+  document.addEventListener("keydown", onKey, true);
+  document.addEventListener("scroll", onScroll, true);
+  window.addEventListener("resize", dismiss);
+  window.addEventListener("blur", dismiss);
+  return () => {
+    document.removeEventListener("pointerdown", onPointer, true);
+    document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", dismiss);
+    window.removeEventListener("blur", dismiss);
+  };
+}
+
+/** Escape anywhere while an inline edit is open. Returns cleanup. */
+export function watchEscape(cancel: () => void): () => void {
+  if (!isWeb) return () => {};
+  const onKey = (event: DomKeyEvent) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancel();
+  };
+  document.addEventListener("keydown", onKey, true);
+  return () => document.removeEventListener("keydown", onKey, true);
+}
+
+const DRAG_TYPE = "text/plain";
+
+/** HTML5 drag source on a view's DOM node, as Paseo's own file drags do. Returns cleanup. */
+export function attachDragSource(
+  node: unknown,
+  handlers: { payload: string; onStart(): void; onEnd(): void },
+): () => void {
+  const element = asNode(node);
+  if (!element) return () => {};
+  element.draggable = true;
+  const onStart = (event: DomDragEvent) => {
+    event.stopPropagation();
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      // Firefox starts a drag only when data is set.
+      event.dataTransfer.setData(DRAG_TYPE, handlers.payload);
+    }
+    // Let the browser snapshot the drag image before the row restyles.
+    setTimeout(handlers.onStart, 0);
+  };
+  const onEnd = () => handlers.onEnd();
+  element.addEventListener("dragstart", onStart);
+  element.addEventListener("dragend", onEnd);
+  return () => {
+    element.draggable = false;
+    element.removeEventListener("dragstart", onStart);
+    element.removeEventListener("dragend", onEnd);
+  };
+}
+
+export type DropVerdict = "ok" | "bad" | "noop";
+
+/**
+ * HTML5 drop target. `verdict` returns null when no drag of ours is active, so foreign drags
+ * (files, text) pass through untouched. Returns cleanup.
+ */
+export function attachDropTarget(
+  node: unknown,
+  handlers: {
+    verdict(): DropVerdict | null;
+    onOver(verdict: DropVerdict): void;
+    onLeave(): void;
+    onDrop(): void;
+  },
+): () => void {
+  const element = asNode(node);
+  if (!element) return () => {};
+  const onOver = (event: DomDragEvent) => {
+    const verdict = handlers.verdict();
+    if (verdict === null) return;
+    event.stopPropagation();
+    if (verdict === "ok") {
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    } else if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+    handlers.onOver(verdict);
+  };
+  const onLeave = (event: DomDragEvent) => {
+    if (handlers.verdict() === null) return;
+    if (!element.contains(event.relatedTarget)) handlers.onLeave();
+  };
+  const onDrop = (event: DomDragEvent) => {
+    if (handlers.verdict() === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    handlers.onDrop();
+  };
+  element.addEventListener("dragenter", onOver);
+  element.addEventListener("dragover", onOver);
+  element.addEventListener("dragleave", onLeave);
+  element.addEventListener("drop", onDrop);
+  return () => {
+    element.removeEventListener("dragenter", onOver);
+    element.removeEventListener("dragover", onOver);
+    element.removeEventListener("dragleave", onLeave);
+    element.removeEventListener("drop", onDrop);
+  };
+}
