@@ -154,26 +154,14 @@ function subtreeStatus(node: WorkspaceNode): Indicator | null {
   return worstIndicator(node.indicator, node.workersStatus);
 }
 
-export function buildTree(
-  layout: Layout,
-  projects: readonly ProjectInfo[],
+/**
+ * Worker workspace key → its coordinator's workspace key. Only active (not archiving) workspaces
+ * whose coordinator is active too; a worker in a coordinator cycle has none.
+ */
+export function coordinatorMap(
   workspaces: readonly WorkspaceInfo[],
   agents: readonly AgentInfo[],
-): (FolderNode | ProjectNode)[] {
-  const folderIds = new Set(layout.folders.map((folder) => folder.id));
-  const liveKeys = projects.map((project) => project.key);
-  const projectName = new Map(projects.map((project) => [project.key, project.name]));
-
-  // A ref key wins over a legacy v1 id that resolves to the same project.
-  const folderOfProject = new Map<string, string>();
-  for (const [placementKey, folderId] of Object.entries(layout.placements)) {
-    if (!folderIds.has(folderId)) continue;
-    const resolved = resolvePlacement(placementKey, liveKeys);
-    if (resolved === null) continue;
-    if (placementKey === resolved || !folderOfProject.has(resolved))
-      folderOfProject.set(resolved, folderId);
-  }
-
+): Map<string, string> {
   const active = new Map(
     workspaces.filter((item) => !item.archiving).map((item) => [item.key, item]),
   );
@@ -196,11 +184,40 @@ export function buildTree(
     }
     return false;
   };
-
-  const workersOf = new Map<string, WorkspaceInfo[]>();
-  const rootsOf = new Map<string, WorkspaceInfo[]>();
+  const result = new Map<string, string>();
   for (const item of active.values()) {
     const coordinator = inCycle(item) ? null : directCoordinator(item);
+    if (coordinator !== null) result.set(item.key, coordinator);
+  }
+  return result;
+}
+
+export function buildTree(
+  layout: Layout,
+  projects: readonly ProjectInfo[],
+  workspaces: readonly WorkspaceInfo[],
+  agents: readonly AgentInfo[],
+): (FolderNode | ProjectNode)[] {
+  const folderIds = new Set(layout.folders.map((folder) => folder.id));
+  const liveKeys = projects.map((project) => project.key);
+  const projectName = new Map(projects.map((project) => [project.key, project.name]));
+
+  // A ref key wins over a legacy v1 id that resolves to the same project.
+  const folderOfProject = new Map<string, string>();
+  for (const [placementKey, folderId] of Object.entries(layout.placements)) {
+    if (!folderIds.has(folderId)) continue;
+    const resolved = resolvePlacement(placementKey, liveKeys);
+    if (resolved === null) continue;
+    if (placementKey === resolved || !folderOfProject.has(resolved))
+      folderOfProject.set(resolved, folderId);
+  }
+
+  const coordinators = coordinatorMap(workspaces, agents);
+  const workersOf = new Map<string, WorkspaceInfo[]>();
+  const rootsOf = new Map<string, WorkspaceInfo[]>();
+  for (const item of workspaces) {
+    if (item.archiving) continue;
+    const coordinator = coordinators.get(item.key) ?? null;
     const bucket = coordinator === null ? rootsOf : workersOf;
     const bucketKey = coordinator ?? item.projectKey;
     const list = bucket.get(bucketKey) ?? [];
