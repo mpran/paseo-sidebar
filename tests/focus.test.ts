@@ -316,20 +316,28 @@ describe("nextHold and activeHold", () => {
   const held = captureHold(review, MIDNIGHT);
 
   it("captures the newly opened workspace as it was before opening", () => {
-    expect(nextHold(null, key("r"), review, MIDNIGHT)).toEqual(held);
+    expect(nextHold(null, null, key("r"), review, MIDNIGHT)).toEqual(held);
   });
 
-  it("keeps the hold while the same workspace stays open", () => {
-    expect(nextHold(held, key("r"), { ...review, indicator: "done" }, MIDNIGHT)).toBe(held);
+  it("keeps a hold captured on press when that workspace opens", () => {
+    expect(nextHold(held, key("o"), key("r"), { ...review, indicator: "done" }, MIDNIGHT)).toBe(held);
   });
 
   it("replaces it when another workspace opens", () => {
-    expect(nextHold(held, key("o"), other, MIDNIGHT)?.workspaceKey).toBe(key("o"));
-    expect(nextHold(held, key("o"), undefined, MIDNIGHT)).toBeNull();
+    expect(nextHold(held, key("r"), key("o"), other, MIDNIGHT)?.workspaceKey).toBe(key("o"));
+    expect(nextHold(held, key("r"), key("o"), undefined, MIDNIGHT)).toBeNull();
+  });
+
+  it("recaptures when the same workspace reopens after nothing was open", () => {
+    const opened = nextHold(null, null, key("r"), review, MIDNIGHT);
+    const closed = nextHold(opened, key("r"), null, undefined, MIDNIGHT);
+    const read = { ...review, indicator: "done" as const, statusEnteredAt: MIDNIGHT + HOUR };
+    const reopened = nextHold(closed, null, key("r"), read, MIDNIGHT);
+    expect(reopened).toEqual(captureHold(read, MIDNIGHT));
   });
 
   it("keeps it while nothing is open, but applies it only to the open workspace", () => {
-    expect(nextHold(held, null, undefined, MIDNIGHT)).toBe(held);
+    expect(nextHold(held, key("o"), null, undefined, MIDNIGHT)).toBe(held);
     expect(activeHold(held, null)).toBeNull();
     expect(activeHold(held, key("o"))).toBeNull();
     expect(activeHold(held, key("r"))).toBe(held);

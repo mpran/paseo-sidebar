@@ -188,6 +188,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       activeKey,
       hold: nextHold(
         held.hold,
+        held.activeKey,
         activeKey,
         activeKey === null ? undefined : seen.current.get(activeKey),
         midnight,

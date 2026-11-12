@@ -308,16 +308,20 @@ export function captureHold(workspace: WorkspaceInfo, midnight: number): Hold | 
 }
 
 /**
- * The hold after `activeKey` became the open workspace. `before` is that workspace as the view
- * last saw it, ahead of any read the opening triggers. Closing every workspace keeps the hold.
+ * The hold after the open workspace changed from `previousKey` to `activeKey`. `before` is that
+ * workspace as the view last saw it, ahead of any read the opening triggers. Closing the held
+ * workspace drops its hold, so reopening it recaptures; closing another keeps a hold captured on
+ * press for the workspace about to open.
  */
 export function nextHold(
   previous: Hold | null,
+  previousKey: string | null,
   activeKey: string | null,
   before: WorkspaceInfo | undefined,
   midnight: number,
 ): Hold | null {
-  if (activeKey === null || previous?.workspaceKey === activeKey) return previous;
+  if (activeKey === null) return previous?.workspaceKey === previousKey ? null : previous;
+  if (previous?.workspaceKey === activeKey) return previous;
   return before ? captureHold(before, midnight) : null;
 }
 
