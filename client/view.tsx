@@ -1518,7 +1518,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
               ref={modeButton}
               accessibilityRole="button"
               accessibilityLabel={`View: ${currentMode.label}`}
-              accessibilityState={{ expanded: choice?.kind === "mode" }}
+              accessibilityState={{ disabled: !viewReady, expanded: choice?.kind === "mode" }}
+              disabled={!viewReady}
               onPress={() => openChoice("mode", modeButton.current)}
               style={(state) => ({
                 flexDirection: "row",
@@ -1528,6 +1529,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                 paddingLeft: 8,
                 paddingRight: 6,
                 borderRadius: 6,
+                opacity: viewReady ? 1 : 0.5,
                 backgroundColor: hoverFill(state, choice?.kind === "mode"),
               })}
             >
@@ -1557,6 +1559,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
               : toolbarIcon({
                   icon: "SlidersHorizontal",
                   label: "Display preferences",
+                  disabled: !viewReady,
                   open: choice?.kind === "display",
                   register: (node) => {
                     displayButton.current = node;
