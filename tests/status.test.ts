@@ -49,14 +49,22 @@ describe("dotStyle", () => {
     expect(NATIVE_DOTS.dark.running).toBe("#5caaf6");
   });
 
-  it("maps needs input and attention to the native amber with an alert glyph", () => {
-    for (const indicator of ["needs_input", "attention"] as const)
-      expect(dotStyle(indicator, dark)).toEqual({
-        color: "#db932e",
-        ring: false,
-        glyph: "alert",
-        opacity: 1,
-      });
+  it("maps needs input to the native amber with an alert glyph", () => {
+    expect(dotStyle("needs_input", dark)).toEqual({
+      color: "#db932e",
+      ring: false,
+      glyph: "alert",
+      opacity: 1,
+    });
+  });
+
+  it("maps attention to the native green dot, as Paseo's own sidebar does", () => {
+    expect(dotStyle("attention", dark)).toEqual({
+      color: "#35c264",
+      ring: false,
+      glyph: null,
+      opacity: 1,
+    });
   });
 
   it("maps failed to the native red", () => {
@@ -81,5 +89,6 @@ describe("dotStyle", () => {
     expect(dotStyle("running", light).color).toBe(NATIVE_DOTS.light.running);
     expect(dotStyle("failed", light).color).toBe(NATIVE_DOTS.light.danger);
     expect(dotStyle("needs_input", light).color).toBe(NATIVE_DOTS.light.warning);
+    expect(dotStyle("attention", light).color).toBe(NATIVE_DOTS.light.success);
   });
 });

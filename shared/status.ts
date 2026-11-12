@@ -5,8 +5,8 @@ export type Indicator = "needs_input" | "failed" | "running" | "attention" | "do
  * is hard-coded here; switch to theme tokens if a later release exposes them.
  */
 export const NATIVE_DOTS = {
-  dark: { running: "#5caaf6", warning: "#db932e", danger: "#f7796d" },
-  light: { running: "#268ae0", warning: "#b37824", danger: "#f12e2f" },
+  dark: { running: "#5caaf6", warning: "#db932e", danger: "#f7796d", success: "#35c264" },
+  light: { running: "#268ae0", warning: "#b37824", danger: "#f12e2f", success: "#299f51" },
 } as const;
 
 const RANK: Record<Indicator, number> = {
@@ -56,8 +56,9 @@ export function dotStyle(
     case "running":
       return { color: band.running, ring: true, glyph: null, opacity: 1 };
     case "needs_input":
-    case "attention":
       return { color: band.warning, ring: false, glyph: "alert", opacity: 1 };
+    case "attention":
+      return { color: band.success, ring: false, glyph: null, opacity: 1 };
     case "failed":
       return { color: band.danger, ring: false, glyph: null, opacity: 1 };
     case "done":
