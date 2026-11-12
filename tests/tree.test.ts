@@ -12,6 +12,7 @@ import {
   type WorkspaceNode,
   buildTree,
   defaultExpanded,
+  directContents,
   flattenTree,
   folderOptions,
   parentFolderName,
@@ -432,6 +433,20 @@ describe("parentFolderName", () => {
   it("names the parent or the top level", () => {
     expect(parentFolderName(layout, "c")).toBe("fivetro");
     expect(parentFolderName(layout, "a")).toBe("Top level");
+  });
+});
+
+describe("directContents", () => {
+  const tree = buildTree(layout, projects, [], []);
+
+  it("counts a folder's direct subfolders and projects, not deeper ones", () => {
+    expect(directContents(tree, "a")).toEqual({ subfolders: 1, projects: 1 });
+    expect(directContents(tree, "c")).toEqual({ subfolders: 0, projects: 1 });
+  });
+
+  it("is zero for an empty or missing folder", () => {
+    expect(directContents(tree, "b")).toEqual({ subfolders: 0, projects: 0 });
+    expect(directContents(tree, "missing")).toEqual({ subfolders: 0, projects: 0 });
   });
 });
 

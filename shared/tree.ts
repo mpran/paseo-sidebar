@@ -389,3 +389,22 @@ export function parentFolderName(layout: Layout, folderId: string): string {
   const parentId = layout.folders.find((folder) => folder.id === folderId)?.parentId ?? null;
   return layout.folders.find((folder) => folder.id === parentId)?.name ?? TOP_LEVEL;
 }
+
+/** A folder's direct subfolders and live projects, as `buildTree` placed them. */
+export function directContents(
+  tree: readonly (FolderNode | ProjectNode)[],
+  folderId: string,
+): { subfolders: number; projects: number } {
+  const find = (nodes: readonly (FolderNode | ProjectNode)[]): FolderNode | null => {
+    for (const node of nodes) {
+      if (node.kind !== "folder") continue;
+      if (node.id === folderId) return node;
+      const hit = find(node.children);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const children = find(tree)?.children ?? [];
+  const subfolders = children.filter((child) => child.kind === "folder").length;
+  return { subfolders, projects: children.length - subfolders };
+}
