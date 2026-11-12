@@ -68,3 +68,35 @@ export function encodeAgent(agent: { readonly workspace: { readonly key: string 
 export function decodeAgent(key: string, encoded: string): AgentInfo {
   return { key, workspaceKey: encoded };
 }
+
+export interface AgentTitleFields {
+  readonly workspace: { readonly key: string };
+  readonly title: string | null;
+  readonly background: boolean;
+}
+
+/** Search reads titles of the agents a user sees; background helpers stay out. */
+export function hasSearchableTitle(agent: AgentTitleFields): boolean {
+  return !agent.background && agent.title !== null && agent.title.trim() !== "";
+}
+
+export function encodeAgentTitle(agent: AgentTitleFields): string {
+  return JSON.stringify([agent.workspace.key, agent.title ?? ""]);
+}
+
+/** Workspace ref key → its agents' titles, A–Z. */
+export function decodeAgentTitles(
+  groups: readonly { readonly title: string | null }[],
+): Map<string, string[]> {
+  const titles = new Map<string, string[]>();
+  for (const group of groups) {
+    if (group.title === null) continue;
+    const [workspaceKey, title] = JSON.parse(group.title) as [string, string];
+    const list = titles.get(workspaceKey) ?? [];
+    list.push(title);
+    titles.set(workspaceKey, list);
+  }
+  for (const list of titles.values())
+    list.sort((left, right) => left.localeCompare(right, undefined, { sensitivity: "base" }));
+  return titles;
+}

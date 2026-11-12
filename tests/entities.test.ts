@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   decodeAgent,
+  decodeAgentTitles,
   decodeWorkspace,
   encodeAgent,
+  encodeAgentTitle,
   encodeWorkspace,
+  hasSearchableTitle,
 } from "../shared/entities";
 
 const ref = (id: string) => ({ key: JSON.stringify(["mac", id]) });
@@ -82,5 +85,40 @@ describe("agent encoding", () => {
       key: ref("a1").key,
       workspaceKey: ref("w1").key,
     });
+  });
+});
+
+describe("agent title encoding", () => {
+  const titled = (id: string, workspace: string, title: string | null, background = false) => ({
+    ref: ref(id),
+    workspace: ref(workspace),
+    title,
+    background,
+  });
+  const group = (agent: ReturnType<typeof titled>) => ({ title: encodeAgentTitle(agent) });
+
+  it("collects each workspace's agent titles, sorted", () => {
+    const groups = [
+      group(titled("a1", "w1", "Write tests")),
+      group(titled("a2", "w2", "Deploy")),
+      group(titled("a3", "w1", "Add search")),
+    ];
+    expect(decodeAgentTitles(groups)).toEqual(
+      new Map([
+        [ref("w1").key, ["Add search", "Write tests"]],
+        [ref("w2").key, ["Deploy"]],
+      ]),
+    );
+  });
+
+  it("skips groups without a title", () => {
+    expect(decodeAgentTitles([{ title: null }])).toEqual(new Map());
+  });
+
+  it("searches only titled agents that aren't background helpers", () => {
+    expect(hasSearchableTitle(titled("a", "w", "Fix it"))).toBe(true);
+    expect(hasSearchableTitle(titled("a", "w", null))).toBe(false);
+    expect(hasSearchableTitle(titled("a", "w", "   "))).toBe(false);
+    expect(hasSearchableTitle(titled("a", "w", "Helper", true))).toBe(false);
   });
 });
