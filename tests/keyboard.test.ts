@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import { type NavRow, navigate } from "../shared/keyboard";
+
+// folder a (expanded)
+//   project p (collapsed)
+//   folder b (expanded, empty -> its empty row is not focusable and not listed)
+// project q (expanded)
+//   workspace w (leaf)
+const rows: NavRow[] = [
+  { key: "a", parentKey: null, expandable: true, expanded: true },
+  { key: "p", parentKey: "a", expandable: true, expanded: false },
+  { key: "b", parentKey: "a", expandable: true, expanded: true },
+  { key: "q", parentKey: null, expandable: true, expanded: true },
+  { key: "w", parentKey: "q", expandable: false, expanded: false },
+];
+
+describe("navigate", () => {
+  it("moves focus down and up, stopping at the ends", () => {
+    expect(navigate(rows, "a", "ArrowDown")).toEqual({ type: "focus", key: "p" });
+    expect(navigate(rows, "p", "ArrowUp")).toEqual({ type: "focus", key: "a" });
+    expect(navigate(rows, "a", "ArrowUp")).toBeNull();
+    expect(navigate(rows, "w", "ArrowDown")).toBeNull();
+  });
+
+  it("jumps to the first and last row", () => {
+    expect(navigate(rows, "b", "Home")).toEqual({ type: "focus", key: "a" });
+    expect(navigate(rows, "b", "End")).toEqual({ type: "focus", key: "w" });
+  });
+
+  it("expands a collapsed row on ArrowRight", () => {
+    expect(navigate(rows, "p", "ArrowRight")).toEqual({ type: "toggle", key: "p", expanded: true });
+  });
+
+  it("moves to the first child of an expanded row on ArrowRight", () => {
+    expect(navigate(rows, "a", "ArrowRight")).toEqual({ type: "focus", key: "p" });
+    expect(navigate(rows, "q", "ArrowRight")).toEqual({ type: "focus", key: "w" });
+  });
+
+  it("does nothing on ArrowRight for an expanded row without visible children or a leaf", () => {
+    expect(navigate(rows, "b", "ArrowRight")).toBeNull();
+    expect(navigate(rows, "w", "ArrowRight")).toBeNull();
+  });
+
+  it("collapses an expanded row on ArrowLeft", () => {
+    expect(navigate(rows, "a", "ArrowLeft")).toEqual({ type: "toggle", key: "a", expanded: false });
+  });
+
+  it("moves to the parent of a collapsed row or leaf on ArrowLeft", () => {
+    expect(navigate(rows, "p", "ArrowLeft")).toEqual({ type: "focus", key: "a" });
+    expect(navigate(rows, "w", "ArrowLeft")).toEqual({ type: "focus", key: "q" });
+  });
+
+  it("does nothing on ArrowLeft for a collapsed top-level row", () => {
+    const collapsed: NavRow[] = [{ key: "x", parentKey: null, expandable: true, expanded: false }];
+    expect(navigate(collapsed, "x", "ArrowLeft")).toBeNull();
+  });
+
+  it("focuses the first row when nothing is focused", () => {
+    expect(navigate(rows, null, "ArrowDown")).toEqual({ type: "focus", key: "a" });
+    expect(navigate(rows, "missing", "ArrowUp")).toEqual({ type: "focus", key: "a" });
+    expect(navigate([], null, "ArrowDown")).toBeNull();
+  });
+});
