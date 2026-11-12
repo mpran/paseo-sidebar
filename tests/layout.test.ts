@@ -4,6 +4,7 @@ import {
   EMPTY_LAYOUT,
   layoutSchema,
   layoutSettings,
+  mergeViewPatch,
   validateLayout,
   validateName,
   viewPrefs,
@@ -201,5 +202,27 @@ describe("viewPrefs", () => {
       folderStatus: "counts",
       density: "compact",
     });
+  });
+});
+
+describe("mergeViewPatch", () => {
+  it("merges a patch made before load into the loaded doc", () => {
+    const loaded = {
+      expanded: ["folder:a"],
+      collapsed: ["section:focus:today"],
+      mode: "focus" as const,
+    };
+    expect(mergeViewPatch(loaded, { density: "compact" })).toStrictEqual({
+      expanded: ["folder:a"],
+      collapsed: ["section:focus:today"],
+      mode: "focus",
+      density: "compact",
+    });
+  });
+
+  it("lets the patch win over the loaded fields it changes", () => {
+    expect(
+      mergeViewPatch({ mode: "focus", groupBy: "status" }, { mode: "open" }),
+    ).toStrictEqual({ mode: "open", groupBy: "status" });
   });
 });

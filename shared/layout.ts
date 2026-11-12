@@ -137,6 +137,11 @@ export function viewPrefs(state: ViewState): ViewPrefs {
   };
 }
 
+/** The document to save: the latest stored values with this session's changed fields on top. */
+export function mergeViewPatch(stored: ViewState, patch: ViewState): ViewState {
+  return { ...stored, ...patch };
+}
+
 export const viewSettings = defineSettings({
   id: "view",
   scope: "device",

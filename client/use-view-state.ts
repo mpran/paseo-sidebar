@@ -1,6 +1,13 @@
 import { useSettings } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type Layout, type ViewPrefs, type ViewState, viewPrefs, viewSettings } from "../shared/layout";
+import {
+  type Layout,
+  type ViewPrefs,
+  type ViewState,
+  mergeViewPatch,
+  viewPrefs,
+  viewSettings,
+} from "../shared/layout";
 import { defaultExpanded } from "../shared/tree";
 import { DEFAULT_COLLAPSED } from "../shared/views";
 
@@ -29,8 +36,6 @@ export function useViewState(layout: Layout) {
     [settings.status, revision],
   );
   const state = useMemo<ViewState>(() => ({ ...stored, ...local }), [stored, local]);
-  const current = useRef(state);
-  current.current = state;
 
   const expanded = useMemo<ReadonlySet<string>>(
     () => (state.expanded ? new Set(state.expanded) : defaultExpanded(layout)),
@@ -50,28 +55,34 @@ export function useViewState(layout: Layout) {
     [mode, groupBy, shownAbove, folderStatus, density],
   );
 
+  /** The fields this session changed and hasn't saved yet. */
   const pending = useRef<ViewState | null>(null);
   const saving = useRef<Promise<void>>(Promise.resolve());
   /**
-   * Saves the latest document, one save at a time. A refused save (a stale revision while the
+   * Saves the pending fields, one save at a time. Each attempt merges them into the latest stored
+   * document, so a change made before the document loaded, or a retry after another window
+   * saved, keeps the stored fields it didn't change. A refused save (a stale revision while the
    * previous save's result hasn't rendered yet) retries with the newest revision; if it still
-   * fails, the document stays pending for the next change or load.
+   * fails, the fields stay pending for the next change or load.
    */
   const flush = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     if (pending.current === null) return;
     saving.current = saving.current.then(async () => {
-      const next = pending.current;
-      if (next === null) return;
+      const patch = pending.current;
+      if (patch === null) return;
       for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt += 1) {
         if (attempt > 0) await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
         // Read after any wait: a re-render may have brought a newer revision.
         const state = latest.current;
         if (state.status !== "ready" && state.status !== "invalid") return;
-        const saved = await state.save(next, state.revision).catch(() => false);
+        const stored = state.status === "ready" ? state.values : {};
+        const saved = await state
+          .save(mergeViewPatch(stored, patch), state.revision)
+          .catch(() => false);
         if (saved) {
-          if (pending.current === next) pending.current = null;
+          if (pending.current === patch) pending.current = null;
           return;
         }
       }
@@ -87,10 +98,8 @@ export function useViewState(layout: Layout) {
 
   const update = useCallback(
     (patch: ViewState) => {
-      const next = { ...current.current, ...patch };
-      current.current = next;
       setLocal((previous) => ({ ...previous, ...patch }));
-      pending.current = next;
+      pending.current = { ...pending.current, ...patch };
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(flush, SAVE_DELAY_MS);
     },
