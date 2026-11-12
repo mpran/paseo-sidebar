@@ -78,7 +78,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [rows],
   );
   const rowByKey = useMemo(() => new Map(nodeRows.map((row) => [row.key, row])), [nodeRows]);
-  const { toast, show, hide } = useViewToast();
+  const { toast, show, hide, dismissUndo } = useViewToast();
 
   const [menu, setMenu] = useState<{ key: string; anchor: Anchor | null; keyboard: boolean } | null>(
     null,
@@ -140,8 +140,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   // ---------------------------------------------------------------- layout ops
 
   const restore = useCallback(
-    async (before: Layout) => {
-      const result = await run({ type: "restore", layout: before });
+    async (before: Layout, after: Layout) => {
+      const result = await run({ type: "restore", layout: before, expected: after });
       if (!result.ok) show({ message: result.error, error: true });
     },
     [run, show],
@@ -154,14 +154,16 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         show({ message: result.error, error: true });
         return false;
       }
+      // An older Undo would restore over this change.
+      if (!done?.undo) dismissUndo();
       if (done)
         show({
           message: done.message,
-          undo: done.undo ? () => void restore(result.before) : undefined,
+          undo: done.undo ? () => void restore(result.before, result.after) : undefined,
         });
       return true;
     },
-    [run, show, restore],
+    [run, show, dismissUndo, restore],
   );
 
   /** Expands a folder and every folder above it. */

@@ -6,6 +6,7 @@ import {
   MISSING_FOLDER,
   MISSING_PARENT,
   MISSING_PROJECT,
+  UNDO_STALE,
   applyOp,
   descendantIds,
   newFolderId,
@@ -201,21 +202,59 @@ describe("pinFolder", () => {
 });
 
 describe("restore", () => {
-  it("replaces the layout with the snapshot", () => {
+  it("replaces the layout with the snapshot when nothing changed since the op", () => {
     const deleted = ok(applyOp(base, { type: "deleteFolder", folderId: "b" }, live));
-    const restored = ok(applyOp(deleted, { type: "restore", layout: base }, live));
+    const restored = ok(applyOp(deleted, { type: "restore", layout: base, expected: deleted }, live));
     expect(restored).toEqual(base);
+  });
+
+  it("refuses after an intervening rename", () => {
+    const deleted = ok(applyOp(base, { type: "deleteFolder", folderId: "b" }, live));
+    const renamed = ok(applyOp(deleted, { type: "renameFolder", folderId: "a", name: "X" }, live));
+    expect(error(applyOp(renamed, { type: "restore", layout: base, expected: deleted }, live))).toBe(
+      UNDO_STALE,
+    );
+  });
+
+  it("refuses after an intervening create", () => {
+    const moved = ok(applyOp(base, { type: "moveFolder", folderId: "c", parentId: null }, live));
+    const created = ok(
+      applyOp(moved, { type: "createFolder", id: "n", name: "New", parentId: null }, live),
+    );
+    expect(error(applyOp(created, { type: "restore", layout: base, expected: moved }, live))).toBe(
+      UNDO_STALE,
+    );
+  });
+
+  it("compares after rewriting legacy keys", () => {
+    const stored: Layout = { ...base, placements: { p1: "b" } };
+    const restored = ok(applyOp(stored, { type: "restore", layout: EMPTY, expected: base }, live));
+    expect(restored).toEqual(EMPTY);
+  });
+
+  it("ignores folder and key order", () => {
+    const shuffled: Layout = {
+      folders: [...base.folders].reverse().map(({ pinnedAt, parentId, name, id }) => ({
+        pinnedAt,
+        parentId,
+        name,
+        id,
+      })),
+      placements: { [P2]: "a", [P1]: "b" },
+    };
+    const current: Layout = { ...base, placements: { [P1]: "b", [P2]: "a" } };
+    expect(applyOp(current, { type: "restore", layout: EMPTY, expected: shuffled }, live).ok).toBe(true);
   });
 
   it("rewrites the snapshot's resolvable legacy keys and keeps the rest", () => {
     const snapshot: Layout = { ...base, placements: { p2: "a", [projectKey("mac", "gone")]: "a" } };
-    const restored = ok(applyOp(EMPTY, { type: "restore", layout: snapshot }, live));
+    const restored = ok(applyOp(EMPTY, { type: "restore", layout: snapshot, expected: EMPTY }, live));
     expect(restored.placements).toEqual({ [P2]: "a", [projectKey("mac", "gone")]: "a" });
   });
 
   it("refuses an invalid snapshot", () => {
     const broken: Layout = { folders: [folder("a", "A", "missing")], placements: {} };
-    expect(error(applyOp(base, { type: "restore", layout: broken }, live))).toBe(
+    expect(error(applyOp(base, { type: "restore", layout: broken, expected: base }, live))).toBe(
       "Folder a has a missing parent missing",
     );
   });

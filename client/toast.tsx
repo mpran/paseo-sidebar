@@ -18,16 +18,23 @@ export function useViewToast() {
   const [toast, setToast] = useState<(ToastInput & { id: number }) | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const next = useRef(0);
+  const undoOpen = useRef(false);
 
   const hide = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
+    undoOpen.current = false;
     setToast(null);
   }, []);
+  /** Hides the toast only if it offers Undo. */
+  const dismissUndo = useCallback(() => {
+    if (undoOpen.current) hide();
+  }, [hide]);
   const show = useCallback(
     (input: ToastInput) => {
       if (timer.current) clearTimeout(timer.current);
       next.current += 1;
+      undoOpen.current = input.undo !== undefined;
       setToast({ ...input, id: next.current });
       timer.current = setTimeout(hide, input.undo ? UNDO_MS : input.error ? ERROR_MS : PLAIN_MS);
     },
@@ -39,7 +46,7 @@ export function useViewToast() {
     },
     [],
   );
-  return { toast, show, hide };
+  return { toast, show, hide, dismissUndo };
 }
 
 export function Toast({

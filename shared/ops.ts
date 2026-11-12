@@ -8,7 +8,8 @@ export type LayoutOp =
   | { type: "deleteFolder"; folderId: string }
   | { type: "placeProject"; projectKey: string; folderId: string | null }
   | { type: "pinFolder"; folderId: string; pinned: boolean }
-  | { type: "restore"; layout: Layout };
+  /** Undo: `layout` is the snapshot before the op, `expected` the layout the op produced. */
+  | { type: "restore"; layout: Layout; expected: Layout };
 
 export type OpResult = { ok: true; layout: Layout } | { ok: false; error: string };
 
@@ -17,6 +18,7 @@ export const MISSING_PARENT = "The target folder no longer exists";
 export const MISSING_PROJECT = "That project is no longer in Paseo";
 export const BAD_NAME = `Enter a folder name up to ${FOLDER_NAME_MAX} characters`;
 export const INTO_ITSELF = "A folder can't move into itself or its subfolders";
+export const UNDO_STALE = "Folders changed since, can't undo";
 
 const fail = (error: string): OpResult => ({ ok: false, error });
 
@@ -46,6 +48,25 @@ export function descendantIds(layout: Layout, folderId: string): Set<string> {
 
 function normalize(layout: Layout, liveProjectKeys: ReadonlySet<string>): Layout {
   return { ...layout, placements: normalizePlacements(layout.placements, liveProjectKeys) };
+}
+
+/** Same folders and placements, ignoring folder order and key order. */
+export function sameLayout(a: Layout, b: Layout): boolean {
+  if (a.folders.length !== b.folders.length) return false;
+  const byId = new Map(b.folders.map((folder) => [folder.id, folder]));
+  for (const folder of a.folders) {
+    const other = byId.get(folder.id);
+    if (
+      !other ||
+      other.name !== folder.name ||
+      other.parentId !== folder.parentId ||
+      other.pinnedAt !== folder.pinnedAt
+    )
+      return false;
+  }
+  const keys = Object.keys(a.placements);
+  if (keys.length !== Object.keys(b.placements).length) return false;
+  return keys.every((key) => Object.hasOwn(b.placements, key) && b.placements[key] === a.placements[key]);
 }
 
 /** Placement keys are project ref keys; resolvable legacy v1 ids are rewritten, nothing is dropped. */
@@ -138,6 +159,7 @@ export function applyOp(
       break;
     }
     case "restore": {
+      if (!sameLayout(layout, normalize(op.expected, liveProjectKeys))) return fail(UNDO_STALE);
       const issues = validateLayout(op.layout);
       if (issues.length > 0) return fail(issues[0] as string);
       next = op.layout;

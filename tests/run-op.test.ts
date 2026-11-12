@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Layout } from "../shared/layout";
-import { MISSING_PARENT } from "../shared/ops";
+import { MISSING_PARENT, UNDO_STALE } from "../shared/ops";
 import {
   GAVE_UP,
   type LayoutReadResult,
@@ -86,6 +86,33 @@ describe("runOp", () => {
     const { deps } = store({ conflicts: 1, onConflict: () => renamed });
     const result = await runOp(deps, place);
     expect(result).toEqual({ ok: true, before: renamed, after: { ...renamed, placements: { [P1]: "a" } } });
+  });
+
+  it("undoes an op when nothing changed since", async () => {
+    const { deps, writes } = store();
+    const placedResult = await runOp(deps, place);
+    if (!placedResult.ok) throw new Error(placedResult.error);
+    const undone = await runOp(deps, {
+      type: "restore",
+      layout: placedResult.before,
+      expected: placedResult.after,
+    });
+    expect(undone).toMatchObject({ ok: true, after: initial });
+    expect(writes).toEqual([placed, initial]);
+  });
+
+  it("refuses to undo over a later edit", async () => {
+    const { deps, writes } = store();
+    const placedResult = await runOp(deps, place);
+    if (!placedResult.ok) throw new Error(placedResult.error);
+    await runOp(deps, { type: "renameFolder", folderId: "a", name: "Later" });
+    const undone = await runOp(deps, {
+      type: "restore",
+      layout: placedResult.before,
+      expected: placedResult.after,
+    });
+    expect(undone).toEqual({ ok: false, error: UNDO_STALE });
+    expect(writes).toHaveLength(2);
   });
 
   it("parses a v1 document and writes ref keys", async () => {
