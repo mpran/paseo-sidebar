@@ -1,47 +1,73 @@
 import { useSettings } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type Layout, viewSettings } from "../shared/layout";
+import { type Layout, type ViewPrefs, type ViewState, viewPrefs, viewSettings } from "../shared/layout";
 import { defaultExpanded } from "../shared/tree";
+import { DEFAULT_COLLAPSED } from "../shared/views";
 
 const SAVE_DELAY_MS = 300;
 
 /**
- * Expanded rows, kept per device. Until the first toggle the stored document (or, on first run,
- * every folder) decides; after it, this session's set is the source of truth and is saved with
- * a 300 ms debounce. If the device document can't be read, expansion stays in memory.
+ * The device `view` document: expanded rows, collapsed section headers, the view mode and the
+ * Display choices. Until a field changes the stored document (or its default) decides; after
+ * that, this session's value is the source of truth. Changes save together with a 300 ms
+ * debounce, the whole document at once so no field overwrites another. If the device document
+ * can't be read, everything stays in memory.
  */
 export function useViewState(layout: Layout) {
   const settings = useSettings(viewSettings);
-  const [local, setLocal] = useState<ReadonlySet<string> | null>(null);
+  const [local, setLocal] = useState<ViewState>({});
   const latest = useRef(settings);
   latest.current = settings;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // useSettings parses a new `values` object on every render; the revision tracks its content.
   const revision = settings.status === "ready" ? settings.revision : null;
-  const stored = useMemo(
-    () => (settings.status === "ready" ? settings.values.expanded : undefined),
+  const stored = useMemo<ViewState>(
+    () => (settings.status === "ready" ? settings.values : {}),
     [settings.status, revision],
   );
-  const expanded = useMemo<ReadonlySet<string>>(
-    () => local ?? (stored ? new Set(stored) : defaultExpanded(layout)),
-    [local, stored, layout],
-  );
-  const current = useRef(expanded);
-  current.current = expanded;
+  const state = useMemo<ViewState>(() => ({ ...stored, ...local }), [stored, local]);
+  const current = useRef(state);
+  current.current = state;
 
-  const pending = useRef<ReadonlySet<string> | null>(null);
+  const expanded = useMemo<ReadonlySet<string>>(
+    () => (state.expanded ? new Set(state.expanded) : defaultExpanded(layout)),
+    [state.expanded, layout],
+  );
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const collapsed = useMemo<ReadonlySet<string>>(
+    () => new Set(state.collapsed ?? DEFAULT_COLLAPSED),
+    [state.collapsed],
+  );
+  const collapsedRef = useRef(collapsed);
+  collapsedRef.current = collapsed;
+  const { mode, groupBy, shownAbove, folderStatus, density } = viewPrefs(state);
+  const prefs = useMemo<ViewPrefs>(
+    () => ({ mode, groupBy, shownAbove, folderStatus, density }),
+    [mode, groupBy, shownAbove, folderStatus, density],
+  );
+
+  const pending = useRef<ViewState | null>(null);
   const flush = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     const next = pending.current;
     pending.current = null;
-    const state = latest.current;
-    if (next === null || (state.status !== "ready" && state.status !== "invalid")) return;
-    void state.save({ expanded: [...next] }, state.revision);
+    const settingsState = latest.current;
+    if (next === null || (settingsState.status !== "ready" && settingsState.status !== "invalid"))
+      return;
+    void settingsState.save(next, settingsState.revision);
   }, []);
-  const persist = useCallback(
-    (next: ReadonlySet<string>) => {
+
+  // Switching views or closing the sidebar inside the debounce still saves.
+  useEffect(() => flush, [flush]);
+
+  const update = useCallback(
+    (patch: ViewState) => {
+      const next = { ...current.current, ...patch };
+      current.current = next;
+      setLocal((previous) => ({ ...previous, ...patch }));
       pending.current = next;
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(flush, SAVE_DELAY_MS);
@@ -49,35 +75,50 @@ export function useViewState(layout: Layout) {
     [flush],
   );
 
-  // Switching views or closing the sidebar inside the debounce still saves.
-  useEffect(() => flush, [flush]);
-
-  const update = useCallback(
+  const changeExpanded = useCallback(
     (change: (draft: Set<string>) => void) => {
-      const next = new Set(current.current);
+      const next = new Set(expandedRef.current);
       change(next);
-      current.current = next;
-      setLocal(next);
-      persist(next);
+      expandedRef.current = next;
+      update({ expanded: [...next] });
     },
-    [persist],
+    [update],
   );
-
   const setExpanded = useCallback(
     (key: string, value: boolean) =>
-      update((draft) => {
+      changeExpanded((draft) => {
         if (value) draft.add(key);
         else draft.delete(key);
       }),
-    [update],
+    [changeExpanded],
   );
   const expand = useCallback(
     (keys: readonly string[]) =>
-      update((draft) => {
+      changeExpanded((draft) => {
         for (const key of keys) draft.add(key);
       }),
+    [changeExpanded],
+  );
+  const setCollapsed = useCallback(
+    (key: string, value: boolean) => {
+      const next = new Set(collapsedRef.current);
+      if (value) next.add(key);
+      else next.delete(key);
+      collapsedRef.current = next;
+      update({ collapsed: [...next] });
+    },
     [update],
   );
+  const setPrefs = useCallback((patch: Partial<ViewPrefs>) => update(patch), [update]);
 
-  return { expanded, setExpanded, expand, ready: settings.status !== "loading" };
+  return {
+    expanded,
+    setExpanded,
+    expand,
+    collapsed,
+    setCollapsed,
+    prefs,
+    setPrefs,
+    ready: settings.status !== "loading",
+  };
 }
