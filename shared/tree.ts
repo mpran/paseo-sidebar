@@ -391,7 +391,14 @@ export function flattenTree(
     }
     rows.push({ ...base, kind: "project", node });
     if (!isExpanded) return;
-    if (node.workspaces.length === 0) empty(node.key, depth + 1, "No active workspaces");
+    if (node.workspaces.length === 0)
+      empty(
+        node.key,
+        depth + 1,
+        node.shownAbove
+          ? `${node.shownAbove} workspace${node.shownAbove === 1 ? "" : "s"} shown above`
+          : "No active workspaces",
+      );
     for (const workspace of node.workspaces) visitWorkspace(workspace, depth + 1, node.key, []);
   };
   for (const node of nodes) visit(node, 0, null);

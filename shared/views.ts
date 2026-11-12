@@ -1,10 +1,12 @@
 import { type Indicator, worstIndicator } from "./status";
-import type {
-  FolderNode,
-  ProjectNode,
-  WorkspaceDetail,
-  WorkspaceInfo,
-  WorkspaceNode,
+import type { ShownAbove } from "./layout";
+import {
+  type FolderNode,
+  type ProjectNode,
+  type WorkspaceDetail,
+  type WorkspaceInfo,
+  type WorkspaceNode,
+  rowKey,
 } from "./tree";
 
 const MINUTE = 60_000;
@@ -388,4 +390,64 @@ export function focusSections(input: ViewInput, hold: Hold | null): FocusResult 
     );
   }
   return { sections, shown };
+}
+
+/**
+ * The folder tree below the Focus sections. Keep leaves it alone; Dim marks rows listed above;
+ * Hide removes them, except a coordinator that still has a listed worker (dimmed). A project
+ * records how many of its workspaces moved up, for its "N workspaces shown above" row.
+ */
+export function applyShownAbove(
+  tree: (FolderNode | ProjectNode)[],
+  shown: ReadonlySet<string>,
+  mode: ShownAbove,
+): (FolderNode | ProjectNode)[] {
+  if (mode === "keep" || shown.size === 0) return tree;
+  let removed = 0;
+  const visitWorkspace = (node: WorkspaceNode): WorkspaceNode | null => {
+    const workers = node.workers.flatMap((worker) => visitWorkspace(worker) ?? []);
+    const listed = shown.has(node.workspaceKey);
+    if (listed && mode === "hide" && workers.length === 0) {
+      removed += 1;
+      return null;
+    }
+    return listed ? { ...node, workers, dim: true } : { ...node, workers };
+  };
+  const visit = (node: FolderNode | ProjectNode): FolderNode | ProjectNode => {
+    if (node.kind === "folder") return { ...node, children: node.children.map(visit) };
+    removed = 0;
+    const workspaces = node.workspaces.flatMap((item) => visitWorkspace(item) ?? []);
+    return removed > 0 ? { ...node, workspaces, shownAbove: removed } : { ...node, workspaces };
+  };
+  return tree.map(visit);
+}
+
+// ------------------------------------------------------------------ Show in folders
+
+/** The rows to expand, top down, so a workspace's tree row is visible; null if it isn't there. */
+export function revealPath(
+  tree: readonly (FolderNode | ProjectNode)[],
+  workspaceKey: string,
+): { target: string; expand: string[] } | null {
+  const target = rowKey("workspace", workspaceKey);
+  const inWorkspaces = (nodes: readonly WorkspaceNode[], path: string[]): string[] | null => {
+    for (const node of nodes) {
+      if (node.key === target) return path;
+      const hit = inWorkspaces(node.workers, [...path, node.key]);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const visit = (nodes: readonly (FolderNode | ProjectNode)[], path: string[]): string[] | null => {
+    for (const node of nodes) {
+      const hit =
+        node.kind === "folder"
+          ? visit(node.children, [...path, node.key])
+          : inWorkspaces(node.workspaces, [...path, node.key]);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const expand = visit(tree, []);
+  return expand === null ? null : { target, expand };
 }
