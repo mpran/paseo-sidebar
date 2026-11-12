@@ -117,12 +117,23 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     focusNode(nodes.current.get(`focus:${key}`));
   }, []);
 
-  useEffect(() => {
+  const rowByKeyRef = useRef(rowByKey);
+  rowByKeyRef.current = rowByKey;
+  const flushFocus = useCallback(() => {
     const key = pendingFocus.current;
-    if (key === null || !rowByKey.has(key)) return;
+    if (key === null || !rowByKeyRef.current.has(key)) return;
     pendingFocus.current = null;
     focusRow(key);
-  }, [rowByKey, focusRow]);
+  }, [focusRow]);
+  /** Focuses a row now if it is rendered, else as soon as it appears. */
+  const focusSoon = useCallback(
+    (key: string) => {
+      pendingFocus.current = key;
+      setTimeout(flushFocus, 0);
+    },
+    [flushFocus],
+  );
+  useEffect(flushFocus, [rowByKey, flushFocus]);
 
   // ---------------------------------------------------------------- layout ops
 
@@ -183,10 +194,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       });
       if (!ok) return;
       reveal(folderId);
-      pendingFocus.current =
-        subject.kind === "folder" ? rowKey("folder", subject.id) : rowKey("project", subject.key);
+      focusSoon(
+        subject.kind === "folder" ? rowKey("folder", subject.id) : rowKey("project", subject.key),
+      );
     },
-    [runLayout, reveal],
+    [runLayout, reveal, focusSoon],
   );
 
   const moveSubjectOf = useCallback(
@@ -397,32 +409,36 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   // ---------------------------------------------------------------- inline edits
 
   const saveEdit = useCallback(
-    async (current: Edit, name: string) => {
+    async (current: Edit, name: string, fromBlur: boolean) => {
       setEdit(null);
+      let focus: string | null = null;
       if (current.kind === "new") {
         const id = newFolderId();
         const ok = await runLayout({ type: "createFolder", id, name, parentId: current.parentId });
-        if (ok) pendingFocus.current = rowKey("folder", id);
+        if (ok) focus = rowKey("folder", id);
       } else if (current.kind === "folder") {
         await runLayout({ type: "renameFolder", folderId: current.folderId, name });
-        pendingFocus.current = current.key;
+        focus = current.key;
       } else {
         await workspaceAction(current.workspaceKey, "Couldn't rename", (handle) =>
           handle.setTitle(name),
         );
-        pendingFocus.current = current.key;
+        focus = current.key;
       }
+      if (focus && !fromBlur) focusSoon(focus);
     },
-    [runLayout, workspaceAction],
+    [runLayout, workspaceAction, focusSoon],
   );
 
-  const cancelEdit = useCallback(() => {
-    setEdit((current) => {
-      if (current && current.kind !== "new") pendingFocus.current = current.key;
-      else if (current?.parentId) pendingFocus.current = rowKey("folder", current.parentId);
-      return null;
-    });
-  }, []);
+  const editRef = useRef(edit);
+  editRef.current = edit;
+  const cancelEdit = useCallback((fromBlur: boolean) => {
+    const current = editRef.current;
+    setEdit(null);
+    if (fromBlur) return;
+    if (current && current.kind !== "new") focusSoon(current.key);
+    else if (current?.parentId) focusSoon(rowKey("folder", current.parentId));
+  }, [focusSoon]);
 
   // ---------------------------------------------------------------- keyboard
 
@@ -628,7 +644,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           initial=""
           placeholder="New folder name"
           theme={theme}
-          onSave={(name) => void saveEdit(edit, name)}
+          onSave={(name, fromBlur) => void saveEdit(edit, name, fromBlur)}
           onCancel={cancelEdit}
         />
       </View>
@@ -661,7 +677,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
               initial={editing.initial}
               placeholder={editing.kind === "folder" ? "Folder name" : "Workspace name"}
               theme={theme}
-              onSave={(name) => void saveEdit(editing, name)}
+              onSave={(name, fromBlur) => void saveEdit(editing, name, fromBlur)}
               onCancel={cancelEdit}
             />
           ) : undefined

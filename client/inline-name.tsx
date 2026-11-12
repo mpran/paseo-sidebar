@@ -19,8 +19,9 @@ export function InlineName({
   initial: string;
   placeholder: string;
   theme: PluginTheme;
-  onSave(name: string): void;
-  onCancel(): void;
+  /** `fromBlur` is true when focus left the field, so the caller shouldn't take it back. */
+  onSave(name: string, fromBlur: boolean): void;
+  onCancel(fromBlur: boolean): void;
 }) {
   const [value, setValue] = useState(initial);
   const [error, setError] = useState<string | null>(null);
@@ -31,24 +32,24 @@ export function InlineName({
     const name = value.trim();
     if (initial !== "" && name === initial.trim()) {
       done.current = true;
-      onCancel();
+      onCancel(fromBlur);
       return;
     }
     const problem = validateName(name);
     if (problem) {
       if (fromBlur) {
         done.current = true;
-        onCancel();
+        onCancel(true);
       } else setError(problem);
       return;
     }
     done.current = true;
-    onSave(name);
+    onSave(name, fromBlur);
   };
   const cancel = () => {
     if (done.current) return;
     done.current = true;
-    onCancel();
+    onCancel(false);
   };
 
   return (

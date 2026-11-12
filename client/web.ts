@@ -64,12 +64,15 @@ export function contextMenuProps(open: (point: ContextMenuPoint) => void): objec
       clientX?: number;
       clientY?: number;
       button?: number;
+      ctrlKey?: boolean;
       preventDefault?: () => void;
       stopPropagation?: () => void;
     }) {
       event.preventDefault?.();
       event.stopPropagation?.();
-      open({ x: event.clientX ?? 0, y: event.clientY ?? 0, keyboard: event.button !== 2 });
+      // Shift+F10 and the menu key fire with button 0; so does Ctrl+click on macOS.
+      const keyboard = event.button !== 2 && !event.ctrlKey;
+      open({ x: event.clientX ?? 0, y: event.clientY ?? 0, keyboard });
     },
   };
 }
