@@ -111,8 +111,9 @@ export function focusNode(node: unknown): void {
 }
 
 /**
- * Calls `dismiss` on a press outside `node`, Escape, a scroll outside `node`, a resize or the
- * window losing focus. Returns cleanup.
+ * Calls `dismiss` on a press outside `node`, Escape, a resize or the window losing focus. Scrolls
+ * elsewhere in the app don't dismiss; the view closes its menus when its own list scrolls.
+ * Returns cleanup.
  */
 export function watchDismiss(node: unknown, dismiss: () => void): () => void {
   if (!isWeb) return () => {};
@@ -126,18 +127,13 @@ export function watchDismiss(node: unknown, dismiss: () => void): () => void {
     event.stopPropagation();
     dismiss();
   };
-  const onScroll = (event: DomPointerEvent) => {
-    if (!inside(event.target)) dismiss();
-  };
   document.addEventListener("pointerdown", onPointer, true);
   document.addEventListener("keydown", onKey, true);
-  document.addEventListener("scroll", onScroll, true);
   window.addEventListener("resize", dismiss);
   window.addEventListener("blur", dismiss);
   return () => {
     document.removeEventListener("pointerdown", onPointer, true);
     document.removeEventListener("keydown", onKey, true);
-    document.removeEventListener("scroll", onScroll, true);
     window.removeEventListener("resize", dismiss);
     window.removeEventListener("blur", dismiss);
   };
