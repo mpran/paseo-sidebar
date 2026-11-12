@@ -1,5 +1,5 @@
 import { type Indicator, worstIndicator } from "./status";
-import type { ShownAbove } from "./layout";
+import type { GroupBy, ShownAbove } from "./layout";
 import {
   type FolderNode,
   type ProjectNode,
@@ -450,4 +450,209 @@ export function revealPath(
   };
   const expand = visit(tree, []);
   return expand === null ? null : { target, expand };
+}
+
+// ------------------------------------------------------------------ All open
+
+/** Paseo's status-group order and labels (STATUS_BUCKET_ORDER, sidebar.statusBucket.*). */
+const STATUS_GROUPS: readonly { indicator: Indicator; label: string; icon: string }[] = [
+  { indicator: "needs_input", label: "Needs input", icon: "CircleAlert" },
+  { indicator: "failed", label: "Failed", icon: "CircleX" },
+  { indicator: "attention", label: "Ready to review", icon: "CircleCheck" },
+  { indicator: "running", label: "Working", icon: "CircleDot" },
+  { indicator: "done", label: "Done", icon: "CircleCheck" },
+];
+
+export type RecencyId = "today" | "yesterday" | "week" | "older";
+
+const RECENCY_GROUPS: readonly { id: RecencyId; label: string; icon: string }[] = [
+  { id: "today", label: "Today", icon: "Clock" },
+  { id: "yesterday", label: "Yesterday", icon: "History" },
+  { id: "week", label: "Last 7 days", icon: "CalendarClock" },
+  { id: "older", label: "Older", icon: "Archive" },
+];
+
+/** Headers collapsed until the user opens them. */
+export const DEFAULT_COLLAPSED: readonly string[] = ["section:open:recency:older"];
+
+function recencyOf(workspace: WorkspaceInfo, midnight: number): RecencyId {
+  if (isToday(workspace, midnight)) return "today";
+  const at = lastActivity(workspace);
+  if (at === null) return "older";
+  if (at >= localDayStart(midnight, -1)) return "yesterday";
+  if (at >= localDayStart(midnight, -6)) return "week";
+  return "older";
+}
+
+function groupInto<T>(items: readonly T[], keyOf: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const list = groups.get(key) ?? [];
+    list.push(item);
+    groups.set(key, list);
+  }
+  return groups;
+}
+
+function byActivity(left: WorkspaceInfo, right: WorkspaceInfo): number {
+  return newestFirst(lastActivity(left), lastActivity(right)) || byTitle(left, right);
+}
+
+/**
+ * Every open workspace: a Pinned group first, then the rest grouped. Folder and Project nest
+ * workers under their coordinator; Status and Recency are flat and mark workers with ↳.
+ */
+export function openGroups(input: ViewInput, groupBy: GroupBy): SectionNode[] {
+  const workspaces = activeWorkspaces(input);
+  const byKey = new Map(workspaces.map((workspace) => [workspace.key, workspace]));
+  const groups: SectionNode[] = [];
+  const flat = (workspace: WorkspaceInfo, since: "status" | "activity", hidePin = false) =>
+    workspaceRow(workspace, rowKey("workspace", workspace.key), {
+      detail: flatDetail(input, byKey, workspace, since, hidePin),
+    });
+
+  const pinned = workspaces
+    .filter((workspace) => workspace.pinnedAt !== null)
+    .map((workspace) => ({ workspace, values: sortValues(workspace, null) }))
+    .sort((left, right) => SECTION_ORDER.pinned(left.values, right.values) || byTitle(left.workspace, right.workspace))
+    .map(({ workspace }) => flat(workspace, "activity", true));
+  if (pinned.length > 0)
+    groups.push(sectionNode(`section:open:pinned:${groupBy}`, "Pinned", "Pin", pinned));
+  const rest = workspaces.filter((workspace) => workspace.pinnedAt === null);
+
+  if (groupBy === "folder" || groupBy === "project") {
+    const inRest = new Set(rest.map((workspace) => workspace.key));
+    const nestedUnder = (workspace: WorkspaceInfo): string | null => {
+      const coordinator = input.coordinators.get(workspace.key);
+      return coordinator !== undefined && inRest.has(coordinator) ? coordinator : null;
+    };
+    const workersOf = groupInto(
+      rest.filter((workspace) => nestedUnder(workspace) !== null),
+      (workspace) => nestedUnder(workspace) as string,
+    );
+    const nest = (workspace: WorkspaceInfo, coordinatorProject: string | null): WorkspaceNode => {
+      const workers = (workersOf.get(workspace.key) ?? [])
+        .slice()
+        .sort(byActivity)
+        .map((worker) => nest(worker, workspace.projectKey));
+      const name = input.index.projectName.get(workspace.projectKey) ?? null;
+      const short = name === null ? null : shortName(name);
+      const detail: WorkspaceDetail =
+        groupBy === "folder"
+          ? {
+              context:
+                short === null
+                  ? workspace.branch
+                  : workspace.branch === null
+                    ? short
+                    : `${short} · ${workspace.branch}`,
+              inline: short,
+              since: lastActivity(workspace),
+              sinceKind: "activity",
+              workerOf: coordinatorProject === null ? coordinatorTitle(input, byKey, workspace) : null,
+              hidePin: false,
+            }
+          : {
+              context: null,
+              inline: workspace.branch,
+              since: lastActivity(workspace),
+              sinceKind: "activity",
+              workerOf: coordinatorProject === null ? coordinatorTitle(input, byKey, workspace) : null,
+              hidePin: false,
+            };
+      return workspaceRow(workspace, rowKey("workspace", workspace.key), {
+        detail,
+        workers,
+        projectName:
+          groupBy === "project" && coordinatorProject !== null && coordinatorProject !== workspace.projectKey
+            ? name
+            : null,
+      });
+    };
+    const tops = rest.filter((workspace) => nestedUnder(workspace) === null).sort(byActivity);
+
+    if (groupBy === "folder") {
+      const byFolder = groupInto(tops, (workspace) => input.index.folderOf.get(workspace.projectKey) ?? "");
+      for (const folder of input.index.folders) {
+        const rows = byFolder.get(folder.id);
+        if (rows)
+          groups.push(
+            sectionNode(
+              `section:open:folder:${folder.id}`,
+              folder.path.join(PATH_SEPARATOR),
+              "Folder",
+              rows.map((workspace) => nest(workspace, null)),
+            ),
+          );
+      }
+      const loose = byFolder.get("");
+      if (loose)
+        groups.push(
+          sectionNode("section:open:nofolder", "No folder", "Folder", loose.map((workspace) => nest(workspace, null))),
+        );
+    } else {
+      const byProject = groupInto(tops, (workspace) => workspace.projectKey);
+      const nameOf = (projectKey: string) => input.index.projectName.get(projectKey) ?? projectKey;
+      const keys = [...byProject.keys()].sort(
+        (left, right) => compareText(nameOf(left), nameOf(right)) || left.localeCompare(right),
+      );
+      for (const projectKey of keys)
+        groups.push(
+          sectionNode(
+            `section:open:project:${projectKey}`,
+            nameOf(projectKey),
+            "Folder",
+            (byProject.get(projectKey) ?? []).map((workspace) => nest(workspace, null)),
+            { projectKey },
+          ),
+        );
+    }
+    return groups;
+  }
+
+  if (groupBy === "status") {
+    const projectName = (workspace: WorkspaceInfo) => input.index.projectName.get(workspace.projectKey) ?? "";
+    for (const definition of STATUS_GROUPS) {
+      const rows = rest
+        .filter((workspace) => workspace.indicator === definition.indicator)
+        .sort(
+          (left, right) =>
+            newestFirst(left.statusEnteredAt, right.statusEnteredAt) ||
+            compareText(projectName(left), projectName(right)) ||
+            byTitle(left, right),
+        );
+      if (rows.length > 0)
+        groups.push(
+          sectionNode(
+            `section:open:status:${definition.indicator}`,
+            definition.label,
+            definition.icon,
+            rows.map((workspace) => flat(workspace, "status")),
+            { tone: definition.indicator },
+          ),
+        );
+    }
+    return groups;
+  }
+
+  const buckets = groupInto(rest, (workspace) => recencyOf(workspace, input.midnight));
+  for (const definition of RECENCY_GROUPS) {
+    const rows = buckets.get(definition.id);
+    if (rows)
+      groups.push(
+        sectionNode(
+          `section:open:recency:${definition.id}`,
+          definition.label,
+          definition.icon,
+          rows.sort(byActivity).map((workspace) => flat(workspace, "activity")),
+        ),
+      );
+  }
+  return groups;
+}
+
+/** Workspaces the SDK returns that aren't being archived: the "N open" header. */
+export function openCount(workspaces: readonly WorkspaceInfo[]): number {
+  return workspaces.filter((workspace) => !workspace.archiving).length;
 }
