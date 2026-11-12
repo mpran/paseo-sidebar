@@ -519,6 +519,11 @@ export const Row = memo(function Row({
   const showPin =
     (row.kind === "folder" && row.node.pinned) || (workspace?.pinned && !detail?.hidePin);
   const inline = dense ? (detail ? detail.inline : workspace?.branch) : null;
+  const inlineWorker = dense && !!detail?.workerOf;
+  const inlineWorkers =
+    dense && workspace && workspace.workers.length > 0
+      ? plural(workspace.workers.length, "worker")
+      : null;
   const label = (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0 }}>
       <Text
@@ -546,13 +551,15 @@ export const Row = memo(function Row({
         <Highlighted text={rowName(row)} terms={highlight} theme={theme} />
       </Text>
       {showPin ? <Icon name="Pin" size={11} color={muted} /> : null}
-      {inline ? (
+      {inlineWorker ? <Icon name="CornerDownRight" size={10} color={muted} /> : null}
+      {inline || inlineWorkers ? (
         <Text
           numberOfLines={1}
           selectable={false}
           style={{ flexShrink: 10, minWidth: 0, color: muted, fontSize: 11, lineHeight: 16 }}
         >
-          <Highlighted text={inline} terms={highlight} theme={theme} />
+          {inline ? <Highlighted text={inline} terms={highlight} theme={theme} /> : null}
+          {inlineWorkers ? `${inline ? " · " : ""}${inlineWorkers}` : null}
         </Text>
       ) : null}
     </View>
