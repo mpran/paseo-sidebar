@@ -187,6 +187,7 @@ import {
   useFeedBarFor,
   useFeedData,
   useFeedLoaded,
+  useLoadedSignature,
   usePrFrom,
   usePrSearchText,
 } from "./use-pr-feed";
@@ -356,6 +357,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const inboxOn = mode === "inbox";
   const feed = useFeedData(prStore, sortsByFeed || inboxOn);
   const feedLoaded = useFeedLoaded(prStore, sortsByFeed);
+  // Archive run reads `loaded` per host, which the inputs below don't change with.
+  const loadedHosts = useLoadedSignature(prStore, mode === "runs");
   const agentDetails = useAgentDetails(sortsByFeed || inboxOn);
   const agentFeed = useAgentFeedData(agentStore, inboxOn);
   const queueFields = useQueueFields(sortsByFeed);
@@ -465,7 +468,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     const result = mode === "runs" ? runsSections(shipInput, holds, lastRuns.current) : null;
     lastRuns.current = result;
     return result;
-  }, [mode, shipInput, queueHold, composer?.hold]);
+  }, [mode, shipInput, queueHold, composer?.hold, loadedHosts]);
   /**
    * Request rows answered from here and Ship's Answer reveal. The ref changes synchronously, so
    * two presses before a commit can't both call; the state re-renders.

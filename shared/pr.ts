@@ -356,6 +356,14 @@ export function feedLists(store: Pick<PrFeedStore, "host">, workspaceKey: string
   return hostId !== undefined && hasKey(store.host(hostId), workspaceKey);
 }
 
+/** The hosts among `hostIds` whose feed has loaded, as one string a memo can depend on. */
+export function loadedSignature(store: Pick<PrFeedStore, "loaded">, hostIds: readonly string[]): string {
+  return hostIds
+    .filter((hostId) => store.loaded(hostId))
+    .sort()
+    .join("\n");
+}
+
 /** Drops every workspace whose key isn't in `keep`. Returns `host` itself when none is dropped. */
 export function pruneHost(host: HostPrs, keep: ReadonlySet<string>): HostPrs {
   const gone = (key: string) => !keep.has(key);

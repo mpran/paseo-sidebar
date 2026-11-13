@@ -9,12 +9,13 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { GitInfo } from "../shared/git";
-import type {
-  FeedErrorKind,
-  FeedHealth,
-  PrFeedStore,
-  PrInfo,
-  WorkspaceFeedError,
+import {
+  type FeedErrorKind,
+  type FeedHealth,
+  type PrFeedStore,
+  type PrInfo,
+  type WorkspaceFeedError,
+  loadedSignature,
 } from "../shared/pr";
 import { createHostFeedController } from "../shared/pr-feed";
 
@@ -87,6 +88,12 @@ export function useFeedLoaded(store: PrFeedStore, enabled: boolean): boolean {
     store.subscribe,
     () => !enabled || online.every((serverId) => store.loaded(serverId)),
   );
+}
+
+/** Which hosts' feeds have loaded, for memos that read `store.loaded`; "" while `enabled` is false. */
+export function useLoadedSignature(store: PrFeedStore, enabled: boolean): string {
+  const hostIds = useHosts().map((host) => host.serverId);
+  return useSyncExternalStore(store.subscribe, () => (enabled ? loadedSignature(store, hostIds) : ""));
 }
 
 /** PR numbers for search, off while the query is empty so PR updates don't re-render the view. */

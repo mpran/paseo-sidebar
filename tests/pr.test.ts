@@ -9,6 +9,7 @@ import {
   createPrFeedStore,
   feedError,
   feedLists,
+  loadedSignature,
   nextFeedStatus,
   parsePr,
   prAccessibility,
@@ -469,6 +470,17 @@ describe("feed store", () => {
     expect(feedLists(store, K("mac", "w2"))).toBe(false);
     expect(feedLists(store, K("linux", "w1"))).toBe(false);
     expect(feedLists(store, "not-a-ref")).toBe(false);
+  });
+
+  it("signs which hosts have loaded, so a memo reruns when one flips", () => {
+    const store = loaded();
+    expect(loadedSignature(store, ["pi", "mac", "linux"])).toBe("");
+    store.setLoaded("pi", true);
+    store.setLoaded("mac", true);
+    expect(loadedSignature(store, ["pi", "mac", "linux"])).toBe(loadedSignature(store, ["linux", "mac", "pi"]));
+    const both = loadedSignature(store, ["pi", "mac", "linux"]);
+    store.setLoaded("pi", false);
+    expect(loadedSignature(store, ["pi", "mac", "linux"])).not.toBe(both);
   });
 
   it("merges every host's PRs by workspace ref key", () => {
