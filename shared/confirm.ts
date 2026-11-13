@@ -7,6 +7,8 @@ export interface Confirmation {
   confirmLabel: string;
   /** Names shown under the message, e.g. the workspaces Archive all takes. */
   list?: readonly string[];
+  /** A paragraph under the list, e.g. what Archive run keeps back. */
+  note?: string;
 }
 
 const FINAL = "Its agents and terminals stop. This can't be undone from here.";
@@ -69,6 +71,38 @@ export function archiveAllConfirmation(names: readonly string[]): Confirmation {
     message: "Their agents and terminals stop. This can't be undone from here.",
     confirmLabel: "Archive",
     list: [...names],
+  };
+}
+
+/**
+ * Archive run. `names` are what it archives, the run first when it goes too, then tree order;
+ * kept members are named in a note under them.
+ */
+export function archiveRunConfirmation(input: {
+  root: string;
+  rootArchived: boolean;
+  names: readonly string[];
+  keptWork: readonly string[];
+  keptPinned: readonly string[];
+}): Confirmation {
+  const workers = input.names.length - (input.rootArchived ? 1 : 0);
+  const title = !input.rootArchived
+    ? `Archive ${counted(workers, "worker")} of ${quoted(input.root)}?`
+    : workers === 0
+      ? `Archive ${quoted(input.root)}?`
+      : `Archive ${quoted(input.root)} and its ${counted(workers, "worker")}?`;
+  const kept: string[] = [];
+  if (input.keptWork.length > 0) kept.push(`Kept, holds work: ${input.keptWork.join(", ")}.`);
+  if (input.keptPinned.length > 0) kept.push(`Kept, pinned: ${input.keptPinned.join(", ")}.`);
+  return {
+    title,
+    message:
+      input.names.length === 1
+        ? FINAL
+        : "Their agents and terminals stop. This can't be undone from here.",
+    confirmLabel: "Archive",
+    list: [...input.names],
+    ...(kept.length > 0 ? { note: kept.join(" ") } : {}),
   };
 }
 

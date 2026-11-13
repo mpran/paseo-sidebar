@@ -3,6 +3,7 @@ import {
   archiveAllConfirmation,
   archiveConfirmation,
   archiveConfirmationFor,
+  archiveRunConfirmation,
   branchDeletedConfirmation,
   deleteFolderConfirmation,
   killConfirmation,
@@ -113,5 +114,53 @@ describe("archiveConfirmationFor", () => {
       archiveConfirmation("A", ["uncommitted changes"]),
     );
     expect(archiveConfirmationFor("A", null)).toEqual(archiveConfirmation("A"));
+  });
+});
+
+describe("archiveRunConfirmation", () => {
+  const plan = (fields: Partial<Parameters<typeof archiveRunConfirmation>[0]> = {}) =>
+    archiveRunConfirmation({
+      root: "Rates run",
+      rootArchived: true,
+      names: ["Rates run", "Worker A", "Worker B"],
+      keptWork: [],
+      keptPinned: [],
+      ...fields,
+    });
+
+  it("names the run and counts the workers it archives, R first", () => {
+    expect(plan()).toEqual({
+      title: "Archive “Rates run” and its 2 workers?",
+      message: "Their agents and terminals stop. This can't be undone from here.",
+      confirmLabel: "Archive",
+      list: ["Rates run", "Worker A", "Worker B"],
+    });
+    expect(plan({ names: ["Rates run", "Worker A"] }).title).toBe("Archive “Rates run” and its 1 worker?");
+  });
+
+  it("names what it keeps back, holds work then pinned", () => {
+    expect(plan({ keptWork: ["Worker C", "Worker D"] }).note).toBe("Kept, holds work: Worker C, Worker D.");
+    expect(plan({ keptPinned: ["Worker E"] }).note).toBe("Kept, pinned: Worker E.");
+    expect(plan({ keptWork: ["Worker C"], keptPinned: ["Worker E"] }).note).toBe(
+      "Kept, holds work: Worker C. Kept, pinned: Worker E.",
+    );
+    expect(plan().note).toBeUndefined();
+  });
+
+  it("says when the run itself is kept, and archives only workers", () => {
+    expect(
+      plan({ rootArchived: false, names: ["Worker A", "Worker B"], keptPinned: ["Rates run"] }),
+    ).toMatchObject({
+      title: "Archive 2 workers of “Rates run”?",
+      list: ["Worker A", "Worker B"],
+      note: "Kept, pinned: Rates run.",
+    });
+  });
+
+  it("asks about the run alone when it has no worker to archive", () => {
+    expect(plan({ names: ["Rates run"], keptWork: ["Worker A"] })).toMatchObject({
+      title: "Archive “Rates run”?",
+      message: "Its agents and terminals stop. This can't be undone from here.",
+    });
   });
 });

@@ -66,6 +66,11 @@ export function ConfirmDialog({
             ))}
           </ScrollView>
         ) : null}
+        {confirmation.note ? (
+          <Text style={{ color: theme.colors.foreground, fontSize: 13, lineHeight: 18 }}>
+            {confirmation.note}
+          </Text>
+        ) : null}
         <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
           <DialogButton
             ref={cancelButton}
