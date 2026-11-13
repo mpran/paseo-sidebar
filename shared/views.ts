@@ -555,7 +555,11 @@ export const DEFAULT_COLLAPSED: readonly string[] = ["section:open:recency:older
  * Queue headers collapsed by default. They're tracked in `opened` rather than `collapsed`, so
  * they start collapsed on documents that already store `collapsed`.
  */
-const STARTS_COLLAPSED = new Set(["section:ship:flight", "section:ship:landed"]);
+const STARTS_COLLAPSED = new Set([
+  "section:ship:flight",
+  "section:ship:landed",
+  "section:inbox:finished",
+]);
 
 export const HEADER_KEYS_MAX = 300;
 
@@ -927,7 +931,8 @@ export interface SectionSearch {
 /**
  * Focus sections or All open groups filtered to `terms` (from `searchTerms`). Each term must
  * match the row's title, branch, context line, project name, PR number (`#N`, from `prText`),
- * the mode's extra text (`extraText`, by workspace ref key) or one of its agents' titles.
+ * the mode's extra text (`extraText`, by row key or workspace ref key) or one of its agents'
+ * titles.
  * Headers stay above their remaining rows; a coordinator stays to reach a matching worker.
  */
 export function searchSections(
@@ -952,6 +957,7 @@ export function searchSections(
       node.detail?.context ?? null,
       index.projectName.get(node.projectKey) ?? null,
       prText.get(node.workspaceKey) ?? null,
+      extraText.get(node.key) ?? null,
       extraText.get(node.workspaceKey) ?? null,
     ];
     const missing = terms.filter((term) => !fields.some((field) => contains(field, term)));

@@ -1,7 +1,9 @@
 import type { ArchiveRisk } from "./git";
 import type { QueueMode } from "./layout";
+import type { PermissionResponse } from "./permissions";
 import type { CiSummary, PrInfo } from "./pr";
 import { ciTooltip } from "./pr";
+import type { Indicator } from "./status";
 import type { DiffStat } from "./tree";
 
 // Row content shared by the queue modes: gates, text parts, the trailing action and the hold.
@@ -50,6 +52,18 @@ export type QueueAction =
       /** What Kill stops; never empty. */
       targets: readonly KillTarget[];
     }
+  /** Answers a pending permission request; only ever on an explicit press. */
+  | {
+      id: "respond";
+      label: string;
+      icon: string | null;
+      kind: ActionKind;
+      agentKey: string;
+      requestId: string;
+      response: PermissionResponse;
+    }
+  /** Opens the agent: plans, open questions, Reply… and Open to answer. Never sends. */
+  | { id: "openAgent"; label: string; icon: string | null; kind: ActionKind; agentKey: string }
   | {
       id: "archiveAll";
       label: string;
@@ -76,6 +90,20 @@ export interface QueueRow {
   risk?: ArchiveRisk;
   /** Lines 2 and 3 as plain text, the row tooltip in Compact. */
   tooltip: string;
+  /** Replaces the workspace title on the first line, e.g. a request's title. */
+  title?: string;
+  /** Replaces the status dot, e.g. a request's kind icon in a status tone. */
+  lead?: { icon: string; tone: Indicator };
+  /** A small tag before line 2, e.g. `plan`. */
+  chip?: string;
+  /** A boxed excerpt under line 2, clamped to 2 lines; its full text is the tooltip. */
+  excerpt?: { text: string; mono: boolean; tone: Tone | null };
+  /** Several actions in a row under the text, instead of one trailing action. */
+  actions?: readonly QueueAction[];
+  /** Pressing the row opens this agent rather than the workspace. */
+  opensAgent?: string;
+  /** Keeps its lines in Compact: a request row's text is its content. */
+  fixed?: true;
 }
 
 /**
