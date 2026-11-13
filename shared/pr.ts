@@ -251,11 +251,26 @@ export function feedError(input: { malformed: boolean; failing: boolean }): Feed
 /** The feed's error, numbered so a dismissed bar returns once the error changes. */
 export interface FeedStatus {
   error: FeedErrorKind | null;
+  /** Bumped when the error kind changes, or when an error follows a recovery. */
   episode: number;
+  /** The error before a clear that wasn't a recovery, so its return continues the episode. */
+  last: FeedErrorKind | null;
 }
 
-export function nextFeedStatus(previous: FeedStatus, error: FeedErrorKind | null): FeedStatus {
-  return previous.error === error ? previous : { error, episode: previous.episode + 1 };
+/**
+ * `recovery` is false when the error cleared because a host went offline: the same error
+ * coming back with the host is the same episode, so a dismissed bar stays hidden.
+ */
+export function nextFeedStatus(
+  previous: FeedStatus,
+  error: FeedErrorKind | null,
+  recovery = true,
+): FeedStatus {
+  if (previous.error === error) return previous;
+  if (error === null)
+    return { error, episode: previous.episode, last: recovery ? null : previous.error };
+  const episode = error === previous.last ? previous.episode : previous.episode + 1;
+  return { error, episode, last: error };
 }
 
 const RETRY_FIRST_MS = 2000;
@@ -302,13 +317,13 @@ export function createPrFeedStore(): PrFeedStore {
   let crashed = false;
   let merged = new Map<string, PrInfo>();
   let text: ReadonlyMap<string, string> | null = null;
-  let status: FeedStatus = { error: null, episode: 0 };
+  let status: FeedStatus = { error: null, episode: 0, last: null };
   let dismissed: number | null = null;
 
   const notify = () => {
     for (const listener of [...listeners]) listener();
   };
-  const changed = (prsChanged: boolean) => {
+  const changed = (prsChanged: boolean, recovery = true) => {
     if (prsChanged) {
       merged = new Map();
       for (const host of hosts.values()) for (const [key, pr] of host.prs) merged.set(key, pr);
@@ -318,6 +333,7 @@ export function createPrFeedStore(): PrFeedStore {
     const next = nextFeedStatus(
       status,
       feedError({ malformed, failing: crashed || failing.size > 0 }),
+      recovery,
     );
     if (!prsChanged && next === status) return;
     status = next;
@@ -359,7 +375,7 @@ export function createPrFeedStore(): PrFeedStore {
     dropHost(serverId) {
       const had = hosts.delete(serverId);
       failing.delete(serverId);
-      changed(had);
+      changed(had, false);
     },
     crash() {
       crashed = true;

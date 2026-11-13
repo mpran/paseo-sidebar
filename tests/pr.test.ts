@@ -323,15 +323,23 @@ describe("feed status", () => {
     expect(feedError({ malformed: false, failing: false })).toBeNull();
   });
 
-  it("starts a new episode whenever the error changes", () => {
-    const start = { error: null, episode: 0 };
+  it("starts a new episode when the error kind changes or fails again after a recovery", () => {
+    const start = { error: null, episode: 0, last: null };
     expect(nextFeedStatus(start, null)).toBe(start);
     const failed = nextFeedStatus(start, "connection");
-    expect(failed).toEqual({ error: "connection", episode: 1 });
+    expect(failed).toEqual({ error: "connection", episode: 1, last: "connection" });
     expect(nextFeedStatus(failed, "connection")).toBe(failed);
     const recovered = nextFeedStatus(failed, null);
-    expect(nextFeedStatus(recovered, "connection").episode).toBe(3);
-    expect(nextFeedStatus(failed, "schema")).toEqual({ error: "schema", episode: 2 });
+    expect(nextFeedStatus(recovered, "connection").episode).toBe(2);
+    expect(nextFeedStatus(failed, "schema").episode).toBe(2);
+  });
+
+  it("keeps the episode when an error returns after a clear that wasn't a recovery", () => {
+    const failed = nextFeedStatus({ error: null, episode: 0, last: null }, "schema");
+    const offline = nextFeedStatus(failed, null, false);
+    expect(offline.error).toBeNull();
+    expect(nextFeedStatus(offline, "schema").episode).toBe(1);
+    expect(nextFeedStatus(offline, "connection").episode).toBe(2);
   });
 
   it("backs off from 2 s doubling to 60 s", () => {
@@ -443,6 +451,43 @@ describe("feed store", () => {
     expect(store.bar()).toBeNull();
     store.setFailing("pi", true);
     expect(store.bar()).toBe("connection");
+  });
+
+  it("keeps a dismissed bar hidden when its host goes offline and returns with the same error", () => {
+    const store = loaded();
+    store.setHost("mac", upsertHost(store.host("mac"), "mac", withPr({ state: 3 }, "w2")));
+    store.dismiss();
+    store.dropHost("mac");
+    expect(store.bar()).toBeNull();
+    store.setHost("mac", snapshotHost("mac", [withPr({ state: 3 }, "w2")]));
+    expect(store.status().error).toBe("schema");
+    expect(store.bar()).toBeNull();
+    store.setFailing("pi", true);
+    store.dismiss();
+    store.dropHost("pi");
+    store.setFailing("pi", true);
+    expect(store.bar()).toBeNull();
+  });
+
+  it("shows the bar again when a malformed entry is fixed and later breaks", () => {
+    const store = loaded();
+    const broken = () =>
+      store.setHost("mac", upsertHost(store.host("mac"), "mac", withPr({ state: 3 }, "w2")));
+    broken();
+    store.dismiss();
+    store.setHost("mac", upsertHost(store.host("mac"), "mac", withPr({}, "w2")));
+    expect(store.status().error).toBeNull();
+    broken();
+    expect(store.bar()).toBe("schema");
+  });
+
+  it("shows the bar again when the kind changes after an offline cycle", () => {
+    const store = loaded();
+    store.setFailing("pi", true);
+    store.dismiss();
+    store.dropHost("pi");
+    store.setHost("mac", upsertHost(store.host("mac"), "mac", withPr({ state: 3 }, "w2")));
+    expect(store.bar()).toBe("schema");
   });
 
   it("ignores a dismiss while healthy", () => {
