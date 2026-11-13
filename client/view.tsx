@@ -14,7 +14,14 @@ import { type Confirmation, archiveConfirmation, deleteFolderConfirmation } from
 import { type DragSubject, dropVerdict } from "../shared/drop";
 import type { Size } from "../shared/geometry";
 import { type NavKey, POINTER_FOCUS_MS, focusFromKeyboard, navigate } from "../shared/keyboard";
-import { EMPTY_LAYOUT, GROUP_BYS, type GroupBy, type Layout, type ViewPrefs } from "../shared/layout";
+import {
+  EMPTY_LAYOUT,
+  GROUP_BYS,
+  type GroupBy,
+  type Layout,
+  type ViewPrefs,
+  isQueueMode,
+} from "../shared/layout";
 import {
   type ChoiceEntry,
   type MenuAction,
@@ -25,8 +32,25 @@ import {
   touchMenus,
 } from "../shared/menu-items";
 import { type LayoutOp, newFolderId } from "../shared/ops";
-import { FEED_MESSAGES, type PrFeedStore, createPrFeedStore } from "../shared/pr";
+import {
+  FEED_MESSAGES,
+  type PrFeedStore,
+  QUEUE_BAR_ORDER,
+  QUEUE_FEED_MESSAGES,
+  type WorkspaceFeedError,
+  createPrFeedStore,
+} from "../shared/pr";
+import { composerTitle, sentMessage } from "../shared/prompts";
+import type { QueueAction, QueueHold } from "../shared/queues";
 import { searchTerms, searchTree, withOverrides } from "../shared/search";
+import {
+  type ShipInput,
+  captureShipHold,
+  shipEmpty,
+  shipSearchText,
+  shipSections,
+  shipStrip,
+} from "../shared/ship";
 import {
   TOP_LEVEL,
   type TreeRow,
@@ -49,8 +73,10 @@ import {
   captureHold,
   flattenSections,
   focusSections,
+  headerCollapsed,
   indexTree,
   localDayStart,
+  nextHeld,
   nextHold,
   openCount,
   openGroups,
@@ -58,19 +84,23 @@ import {
   searchSections,
   statusCounts,
 } from "../shared/views";
+import { Composer } from "./composer";
 import { ConfirmDialog } from "./confirm";
 import { InlineName } from "./inline-name";
 import { type Anchor, ChoiceList, FolderPickerList, MenuList, Popover, Sheet } from "./menu";
+import { QueueEmpty, Strip } from "./queues";
 import { Divider, EmptyRow, INDENT, Row, RowContext, type RowEnvironment, rowName } from "./rows";
 import { ClockContext, useMinuteClock } from "./use-clock";
 import { Toast, useViewToast } from "./toast";
-import { useAgentTitles, useEntities } from "./use-entities";
+import { useAgentDetails, useAgentTitles, useEntities } from "./use-entities";
 import { useLayout } from "./use-layout";
 import {
   PrFeed,
   PrFeedBoundary,
   PrFeedContext,
   useFeedBar,
+  useFeedBarFor,
+  useFeedData,
   usePrFrom,
   usePrSearchText,
 } from "./use-pr-feed";
@@ -99,6 +129,14 @@ type Edit =
   | { kind: "workspace"; key: string; workspaceKey: string; initial: string }
   | { kind: "new"; parentId: string | null };
 
+/** The open prompt composer: one at a time, below its row. */
+interface ComposerState {
+  rowKey: string;
+  workspaceKey: string;
+  agentKey: string;
+  prompt: string;
+}
+
 interface PendingConfirm {
   confirmation: Confirmation;
   /** The row the menu was for; keyboard users get focus back on it after Cancel. */
@@ -116,6 +154,7 @@ const END = "end";
 const NO_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 const NO_ROWS: TreeRow[] = [];
 const NO_SECTIONS: SectionNode[] = [];
+const NO_ORDER: readonly WorkspaceFeedError[] = [];
 const FLASH_MS = 1600;
 const GROUP_LABELS: Record<GroupBy, string> = {
   folder: "Folder",
@@ -151,12 +190,14 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     setExpanded,
     expand,
     collapsed,
+    opened,
     setCollapsed,
     prefs,
     setPrefs,
     ready: viewReady,
   } = useViewState(layout);
   const mode = prefs.mode;
+  const queueMode = isQueueMode(mode);
   const dense = prefs.density === "compact" && !touch;
   const now = useMinuteClock();
   // Changes once a day, so derivations that use it don't rerun every minute.
@@ -181,6 +222,15 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [entities.workspaces],
   );
 
+  // ---------------------------------------------------------------- queue data
+
+  const feed = useFeedData(prStore, mode === "ship");
+  const agentDetails = useAgentDetails(mode === "ship");
+  const shipInput = useMemo<ShipInput>(
+    () => ({ ...viewInput, ...feed, agents: agentDetails.agents }),
+    [viewInput, feed.prs, feed.gits, feed.health, agentDetails.agents],
+  );
+
   // ---------------------------------------------------------------- held row
 
   const activeKey = active.workspace?.key ?? null;
@@ -189,22 +239,24 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   useEffect(() => {
     seen.current = workspaceByKey;
   }, [workspaceByKey]);
-  const [held, setHeld] = useState<{ activeKey: string | null; hold: Hold | null }>({
-    activeKey: null,
-    hold: null,
-  });
-  if (held.activeKey !== activeKey)
+  const [held, setHeld] = useState<{
+    activeKey: string | null;
+    hold: Hold | null;
+    /** A queue mode's hold; it records its mode, so it doesn't carry to another. */
+    queue: QueueHold | null;
+  }>({ activeKey: null, hold: null, queue: null });
+  const captureQueueHold = (workspace: WorkspaceInfo | undefined): QueueHold | null =>
+    workspace && mode === "ship" ? captureShipHold(workspace, shipInput) : null;
+  if (held.activeKey !== activeKey) {
+    const before = activeKey === null ? undefined : seen.current.get(activeKey);
     setHeld({
       activeKey,
-      hold: nextHold(
-        held.hold,
-        held.activeKey,
-        activeKey,
-        activeKey === null ? undefined : seen.current.get(activeKey),
-        midnight,
-      ),
+      hold: nextHold(held.hold, held.activeKey, activeKey, before, midnight),
+      queue: nextHeld(held.queue, held.activeKey, activeKey, () => captureQueueHold(before)),
     });
+  }
   const hold = activeHold(held.hold, activeKey);
+  const queueHold = held.queue?.workspaceKey === activeKey ? held.queue : null;
 
   // ---------------------------------------------------------------- modes
 
@@ -220,13 +272,17 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     () => (mode === "open" ? openGroups(viewInput, prefs.groupBy) : null),
     [mode, viewInput, prefs.groupBy],
   );
-  const sections = focus?.sections ?? groups ?? NO_SECTIONS;
+  const ship = useMemo(
+    () => (mode === "ship" ? shipSections(shipInput, queueHold) : null),
+    [mode, shipInput, queueHold],
+  );
+  const sections = focus?.sections ?? groups ?? ship?.sections ?? NO_SECTIONS;
   const counts = useMemo(
     () =>
-      prefs.folderStatus === "counts" && mode !== "open"
+      prefs.folderStatus === "counts" && mode !== "open" && !queueMode
         ? statusCounts(tree, entities.workspaces, midnight)
         : null,
-    [prefs.folderStatus, mode, tree, entities.workspaces, midnight],
+    [prefs.folderStatus, mode, queueMode, tree, entities.workspaces, midnight],
   );
 
   // ---------------------------------------------------------------- search
@@ -238,13 +294,18 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const searching = terms.length > 0;
   const agentTitles = useAgentTitles(searching);
   const prText = usePrSearchText(prStore, searching);
+  const flatOnly = mode === "open" || queueMode;
   const search = useMemo(
-    () => searchTree(mode === "open" ? [] : modeTree, terms, agentTitles, prText),
-    [mode, modeTree, terms, agentTitles, prText],
+    () => searchTree(flatOnly ? [] : modeTree, terms, agentTitles, prText),
+    [flatOnly, modeTree, terms, agentTitles, prText],
+  );
+  const extraText = useMemo(
+    () => (mode === "ship" && searching ? shipSearchText(feed.prs) : undefined),
+    [mode, searching, feed.prs],
   );
   const sectionSearch = useMemo(
-    () => searchSections(sections, terms, agentTitles, index, prText),
-    [sections, terms, agentTitles, index, prText],
+    () => searchSections(sections, terms, agentTitles, index, prText, extraText),
+    [sections, terms, agentTitles, index, prText, extraText],
   );
   // Rows toggled while searching. They belong to one query and never reach the saved state.
   const [overrides, setOverrides] = useState<{
@@ -274,9 +335,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       searchExpanded
         ? searchExpanded.has(key)
         : key.startsWith("section:")
-          ? !collapsed.has(key)
+          ? !headerCollapsed(key, collapsed, opened)
           : expanded.has(key),
-    [searchExpanded, collapsed, expanded],
+    [searchExpanded, collapsed, opened, expanded],
   );
   const termsRef = useRef(termsKey);
   termsRef.current = termsKey;
@@ -305,8 +366,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   );
 
   const treeRows = useMemo(
-    () => (mode === "open" ? NO_ROWS : flattenTree(search.tree, visibleExpanded)),
-    [mode, search.tree, visibleExpanded],
+    () => (flatOnly ? NO_ROWS : flattenTree(search.tree, visibleExpanded)),
+    [flatOnly, search.tree, visibleExpanded],
   );
   const sectionRows = useMemo(
     () => (mode === "folders" ? NO_ROWS : flattenSections(sectionSearch.sections, isOpen)),
@@ -345,6 +406,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
+  const [composer, setComposer] = useState<ComposerState | null>(null);
+  /** Workspaces whose row action is running: spinner, buttons disabled. */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   /** The view switcher or Display menu. */
   const [choice, setChoice] = useState<{
     kind: "mode" | "display";
@@ -373,7 +437,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const isSelected = (row: NodeRow) =>
     row.kind === "workspace" && row.node.workspaceKey === activeKey;
   const selectedKey = nodeRows.find(isSelected)?.key ?? null;
-  const dragEnabled = isWeb && !compact && editable && edit === null && mode !== "open";
+  const dragEnabled = isWeb && !compact && editable && edit === null && !flatOnly;
 
   // ---------------------------------------------------------------- focus
 
@@ -532,6 +596,31 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [show],
   );
 
+  const markBusy = useCallback((workspaceKey: string, value: boolean) => {
+    setBusy((current) => {
+      if (current.has(workspaceKey) === value) return current;
+      const next = new Set(current);
+      if (value) next.add(workspaceKey);
+      else next.delete(workspaceKey);
+      return next;
+    });
+  }, []);
+
+  /** Archives a workspace; its composer closes and its row shows a spinner meanwhile. */
+  const archiveWorkspace = useCallback(
+    async (workspaceKey: string) => {
+      setComposer((current) => (current?.workspaceKey === workspaceKey ? null : current));
+      markBusy(workspaceKey, true);
+      await workspaceAction(workspaceKey, "Couldn't archive", async (handle) => {
+        // archive() reports a refusal in `error` instead of throwing.
+        const result = await handle.archive();
+        if (result.error) throw new Error(result.error);
+      });
+      markBusy(workspaceKey, false);
+    },
+    [markBusy, workspaceAction],
+  );
+
   // ---------------------------------------------------------------- menus
 
   const menuRef = useRef(menu);
@@ -635,6 +724,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       setMenu(null);
       setPicker(null);
       setEdit(null);
+      setComposer(null);
       setFocusedKey(null);
       setPrefs({ mode: next });
     },
@@ -838,21 +928,20 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
               (error: unknown) =>
                 show({ message: `Couldn't copy the branch: ${message(error)}`, error: true }),
             );
-          } else if (action === "archive")
+          } else if (action === "archive") {
+            // Ship's Landed rows know what archiving would lose.
+            const queued = workspace.queue?.action;
+            const reasons = queued?.id === "archive" ? queued.reasons : [];
             next(() =>
               setConfirm({
-                confirmation: archiveConfirmation(workspace.title),
+                confirmation: archiveConfirmation(workspace.title, reasons),
                 key: row.key,
                 keyboard,
                 focusAfter: row.parentKey,
-                run: () =>
-                  void workspaceAction(workspace.workspaceKey, "Couldn't archive", async (handle) => {
-                    // archive() reports a refusal in `error` instead of throwing.
-                    const result = await handle.archive();
-                    if (result.error) throw new Error(result.error);
-                  }),
+                run: () => void archiveWorkspace(workspace.workspaceKey),
               }),
             );
+          }
           return;
         }
         case "section": {
@@ -881,6 +970,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       runLayout,
       show,
       workspaceAction,
+      archiveWorkspace,
     ],
   );
 
@@ -944,7 +1034,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   const onKey = useCallback(
     (event: KeyInput) => {
-      if (edit || menu || picker || confirm) return;
+      if (edit || menu || picker || confirm || composer) return;
       const key = focusedKey;
       const row = key ? rowByKey.get(key) : undefined;
       if (event.key === "ArrowUp" && key !== null && key === nodeRows[0]?.key) {
@@ -975,6 +1065,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       menu,
       picker,
       confirm,
+      composer,
       focusedKey,
       rowByKey,
       nodeRows,
@@ -988,19 +1079,61 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   // ---------------------------------------------------------------- row environment
 
+  /** Opens a workspace, holding its rows as they are now, before opening reads it. */
+  const openWorkspace = (workspaceKey: string) => {
+    const ref = entities.workspaceRefs.get(workspaceKey);
+    if (!ref) return;
+    const info = workspaceByKey.get(workspaceKey);
+    if (workspaceKey !== activeKey && info)
+      setHeld((current) => ({
+        ...current,
+        hold: captureHold(info, midnight),
+        queue: captureQueueHold(info),
+      }));
+    navigation.openWorkspace(ref);
+  };
+
   const handlers = {
     press(row: NodeRow) {
       setFocusedKey(row.key);
-      if (row.kind === "workspace") {
-        const workspaceKey = row.node.workspaceKey;
-        const ref = entities.workspaceRefs.get(workspaceKey);
-        if (!ref) return;
-        // Hold the row as it is now, before opening reads it.
-        const info = workspaceByKey.get(workspaceKey);
-        if (workspaceKey !== activeKey && info)
-          setHeld((current) => ({ ...current, hold: captureHold(info, midnight) }));
-        navigation.openWorkspace(ref);
-      } else setRowExpanded(row.key, !row.expanded);
+      if (row.kind === "workspace") openWorkspace(row.node.workspaceKey);
+      else setRowExpanded(row.key, !row.expanded);
+    },
+    action(row: NodeRow, action: QueueAction) {
+      if (row.kind !== "workspace") return;
+      const workspace = row.node;
+      setFocusedKey(row.key);
+      switch (action.id) {
+        case "openPr":
+          openPr(action.url);
+          return;
+        // Answer opens the workspace until Inbox can show the request.
+        case "review":
+        case "answer":
+          openWorkspace(workspace.workspaceKey);
+          return;
+        case "prompt":
+          setMenu(null);
+          setComposer({
+            rowKey: row.key,
+            workspaceKey: workspace.workspaceKey,
+            agentKey: action.agentKey,
+            prompt: action.prompt,
+          });
+          return;
+        case "archive":
+          setComposer((current) =>
+            current?.workspaceKey === workspace.workspaceKey ? null : current,
+          );
+          setConfirm({
+            confirmation: archiveConfirmation(workspace.title, action.reasons),
+            key: row.key,
+            keyboard: false,
+            focusAfter: null,
+            run: () => void archiveWorkspace(workspace.workspaceKey),
+          });
+          return;
+      }
     },
     toggle(row: NodeRow) {
       setFocusedKey(row.key);
@@ -1123,6 +1256,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       dropLeave: (target) => latest.current.dropLeave(target),
       drop: (folderId) => latest.current.drop(folderId),
       openPr: (url) => latest.current.openPr(url),
+      action: (row, action) => latest.current.action(row, action),
     }),
     [theme, compact, touch, dense, dragEnabled],
   );
@@ -1177,6 +1311,57 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       focusRow(first.key);
     }
   };
+
+  // ---------------------------------------------------------------- composer
+
+  const agentDetailsRef = useRef(agentDetails);
+  agentDetailsRef.current = agentDetails;
+  const composerAgent = composer
+    ? agentDetails.agents.find((agent) => agent.key === composer.agentKey)
+    : undefined;
+  const composerWorkspace = composer ? workspaceByKey.get(composer.workspaceKey) : undefined;
+  const composerName = composerWorkspace
+    ? (composerWorkspace.title ?? composerWorkspace.name)
+    : "the workspace";
+
+  /** Sends the composer's text; a running agent gets it in its current turn. Throws on failure. */
+  const sendComposer = async (current: ComposerState, text: string) => {
+    const details = agentDetailsRef.current;
+    const ref = details.refs.get(current.agentKey);
+    if (!ref) throw new Error("The agent isn't available any more");
+    const agent = details.agents.find((item) => item.key === current.agentKey);
+    const running = agent?.status === "running";
+    await paseo.agents.ref(ref).send(text, running ? { activeTurnBehavior: "steer" } : undefined);
+    setComposer((open) => (open === current ? null : open));
+    show({ message: sentMessage(agent?.title ?? null, composerName) });
+  };
+
+  // The composer follows its workspace's row as it moves between sections. On desktop it closes
+  // once no row shows it (archived, filtered out, collapsed); the sheet on touch needs no row.
+  const composerRow = composer
+    ? nodeRows.find((row) => row.kind === "workspace" && row.node.workspaceKey === composer.workspaceKey)
+    : undefined;
+  const composerGone =
+    composer !== null && (touch ? !workspaceByKey.has(composer.workspaceKey) : !composerRow);
+  useEffect(() => {
+    if (composerGone) setComposer(null);
+  }, [composerGone]);
+
+  const composerElement = composer ? (
+    <Composer
+      key={`${composer.rowKey}\n${composer.agentKey}`}
+      title={composerTitle(composerAgent?.title ?? null, composerName)}
+      initial={composer.prompt}
+      running={composerAgent?.status === "running"}
+      theme={theme}
+      touch={touch}
+      onSend={(text) => sendComposer(composer, text)}
+      onCancel={() => {
+        setComposer(null);
+        if (composerRow) focusSoon(composerRow.key);
+      }}
+    />
+  ) : null;
 
   // ---------------------------------------------------------------- render
 
@@ -1251,6 +1436,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             : null
         }
         flash={flash === row.key}
+        busy={row.kind === "workspace" && busy.has(row.node.workspaceKey)}
         editor={
           editing ? (
             <InlineName
@@ -1266,17 +1452,24 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     );
     if (edit?.kind === "new" && row.kind === "folder" && edit.parentId === row.node.id && row.expanded)
       renderedRows.push(newFolderRow(row.depth + 1));
+    if (composerRow?.key === row.key && !touch)
+      renderedRows.push(<View key="composer">{composerElement}</View>);
   };
   for (const row of sectionRows) renderRow(row);
   if (mode === "focus" && sectionRows.length > 0 && treeRows.length > 0)
     renderedRows.push(<Divider key="divider" label="Folders" theme={theme} />);
-  if (edit?.kind === "new" && edit.parentId === null && mode !== "open")
+  if (edit?.kind === "new" && edit.parentId === null && !flatOnly)
     renderedRows.push(newFolderRow(0));
   for (const row of treeRows) renderRow(row);
-  if (searching && rows.length === 0)
+  if (ship && rows.length === 0) {
+    const empty = shipEmpty({ unavailable: ship.unavailable, searching });
+    renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
+  } else if (searching && rows.length === 0)
     renderedRows.push(<EmptyRow key="no-matches" depth={0} label="No matches" theme={theme} />);
   else if (mode === "open" && rows.length === 0)
     renderedRows.push(<EmptyRow key="none-open" depth={0} label="No open workspaces" theme={theme} />);
+  // Counts follow the search; Ship shows none while PR data is missing.
+  const stripText = ship && !ship.unavailable ? shipStrip(sectionSearch.sections) : "";
 
   const menuRow = menu ? rowByKey.get(menu.key) : undefined;
   const menuPr = usePrFrom(prStore, menuRow?.kind === "workspace" ? menuRow.node.workspaceKey : null);
@@ -1581,7 +1774,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
               <Icon name="ChevronDown" size={12} color={muted} />
             </Pressable>
             <View style={{ flex: 1 }} />
-            {mode !== "open"
+            {!flatOnly
               ? toolbarIcon({
                   icon: "FolderPlus",
                   label: "New folder",
@@ -1610,7 +1803,12 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       <PrFeedBoundary store={prStore}>
         <PrFeed store={prStore} />
       </PrFeedBoundary>
-      <FeedBar store={prStore} theme={theme} compact={compact} />
+      <FeedBar
+        store={prStore}
+        order={queueMode ? QUEUE_BAR_ORDER[mode as keyof typeof QUEUE_BAR_ORDER] : null}
+        theme={theme}
+        compact={compact}
+      />
       <View
         style={{
           minWidth: 0,
@@ -1680,6 +1878,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         ) : null}
       </View>
       {groupBar}
+      <Strip text={stripText} theme={theme} />
       {banner}
       {settings.status === "loading" || !viewReady ? (
         <Loading />
@@ -1703,14 +1902,20 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                   ref={list}
                   collapsable={false}
                   {...(isWeb && !compact ? keyDownProps(onKey) : {})}
-                  accessibilityLabel={mode === "open" ? "Open workspaces" : "Folders and projects"}
+                  accessibilityLabel={
+                    mode === "open"
+                      ? "Open workspaces"
+                      : mode === "ship"
+                        ? "Pull requests to ship"
+                        : "Folders and projects"
+                  }
                 >
                   {renderedRows}
                 </View>
               </PrFeedContext.Provider>
             </RowContext.Provider>
           </ClockContext.Provider>
-          {mode === "open" ? null : (
+          {flatOnly ? null : (
             <View
               ref={endArea}
               collapsable={false}
@@ -1752,6 +1957,14 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             {menuList}
           </Popover>
         )
+      ) : null}
+      {composer && touch ? (
+        <Sheet
+          title={composerTitle(composerAgent?.title ?? null, composerName)}
+          onClose={() => setComposer(null)}
+        >
+          {composerElement}
+        </Sheet>
       ) : null}
       {confirm ? (
         <ConfirmDialog
@@ -1809,15 +2022,23 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
  */
 function FeedBar({
   store,
+  order,
   theme,
   compact,
 }: {
   store: PrFeedStore;
+  /** A queue mode's error order; null for Folders, Focus and All open and their two texts. */
+  order: readonly WorkspaceFeedError[] | null;
   theme: PluginSidebarViewProps["theme"];
   compact: boolean;
 }) {
-  const error = useFeedBar(store);
-  if (error === null) return null;
+  const viewError = useFeedBar(store);
+  const queueError = useFeedBarFor(store, order ?? NO_ORDER);
+  const text =
+    order === null
+      ? viewError && FEED_MESSAGES[viewError]
+      : queueError && QUEUE_FEED_MESSAGES[queueError];
+  if (!text) return null;
   const muted = theme.colors.foregroundMuted;
   return (
     <View
@@ -1842,13 +2063,13 @@ function FeedBar({
         <Icon name="CircleAlert" size={12} color={theme.colors.statusWarning} />
       </View>
       <Text style={{ flex: 1, minWidth: 0, color: muted, fontSize: 11, lineHeight: 14 }}>
-        {FEED_MESSAGES[error]}
+        {text}
       </Text>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Dismiss"
         hitSlop={6}
-        onPress={() => store.dismiss()}
+        onPress={() => (order === null ? store.dismiss() : store.dismiss(order))}
         style={(state) => ({
           width: compact ? 28 : 16,
           height: compact ? 28 : 16,

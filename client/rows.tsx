@@ -21,6 +21,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { DragSubject } from "../shared/drop";
+import type { LinePart, QueueAction } from "../shared/queues";
 import {
   type CiSummary,
   type PrInfo,
@@ -38,6 +39,7 @@ import { highlightSegments } from "../shared/search";
 import { type Indicator, dotStyle } from "../shared/status";
 import type { TreeRow } from "../shared/tree";
 import { type StatusCounts, countEntries, countsSummary, relativeTime } from "../shared/views";
+import { ActionButton, LinePiece, toneColor } from "./queues";
 import { useNow } from "./use-clock";
 import { usePr } from "./use-pr-feed";
 import {
@@ -79,6 +81,8 @@ export interface RowEnvironment {
   drop(folderId: string | null): void;
   /** Opens a pull request in the browser; a failure shows a toast. */
   openPr(url: string): void;
+  /** A queue row's trailing action. */
+  action(row: NodeRow, action: QueueAction): void;
 }
 
 export const RowContext = createContext<RowEnvironment | null>(null);
@@ -314,6 +318,8 @@ export interface RowProps {
   counts: StatusCounts | null;
   /** Briefly marks the row Show in folders revealed. */
   flash: boolean;
+  /** A queue row's action call is running: spinner, buttons disabled. */
+  busy?: boolean;
 }
 
 function plural(count: number, word: string): string {
@@ -342,7 +348,8 @@ function accessibleLabel(
       if (node.detail?.context) parts.push(node.detail.context);
       else if (node.branch) parts.push(`branch ${node.branch}`);
       if (node.projectName) parts.push(`project ${node.projectName}`);
-      if (pr) parts.push(prAccessibility(pr).replace(/^, /, ""));
+      if (node.queue) parts.push(node.queue.tooltip.replace(/\n/g, ", "));
+      else if (pr) parts.push(prAccessibility(pr).replace(/^, /, ""));
       if (node.detail?.workerOf) parts.push(`worker of ${node.detail.workerOf}`);
       if (node.pinned) parts.push("pinned");
       if (node.workers.length > 0) parts.push(plural(node.workers.length, "worker"));
@@ -522,6 +529,7 @@ export const Row = memo(function Row({
   agentLines,
   counts,
   flash,
+  busy = false,
 }: RowProps) {
   const env = useRowEnvironment();
   const { theme, compact, touch } = env;
@@ -578,8 +586,12 @@ export const Row = memo(function Row({
   const section = row.kind === "section" ? row.node : null;
   const pr = usePr(workspace?.workspaceKey ?? null);
   const detail = workspace?.detail ?? null;
+  const queue = workspace?.queue ?? null;
   // One line per workspace: Display → Compact, desktop only.
   const dense = workspace !== null && env.dense;
+  // Compact queue rows drop lines 2 and 3; their text becomes the tooltip.
+  const queueTooltip = dense && queue && !touch ? queue.tooltip : null;
+  useEffect(() => setTooltip(outer.current, queueTooltip), [queueTooltip]);
   const twoLines = workspace !== null && !dense;
   const muted = theme.colors.foregroundMuted;
   const fade = workspace?.dim ? 0.45 : 1;
@@ -636,8 +648,90 @@ export const Row = memo(function Row({
     dense && workspace && workspace.workers.length > 0
       ? plural(workspace.workers.length, "worker")
       : null;
+  const since = detail?.since ?? null;
+  const time =
+    since !== null && detail ? (
+      <RelativeTime
+        at={since}
+        color={muted}
+        label={detail.sinceKind === "status" ? "time in this status" : "since last activity"}
+      />
+    ) : null;
+  const actionButton =
+    queue?.action ? (
+      <ActionButton
+        label={queue.action.label}
+        icon={queue.action.icon}
+        kind={queue.action.kind}
+        theme={theme}
+        touch={touch}
+        busy={busy}
+        onPress={() => {
+          if (queue.action) env.action(row, queue.action);
+        }}
+      />
+    ) : null;
+  /** A queue row's line parts; Compact keeps only the glyphs. */
+  const queueParts = (parts: readonly LinePart[], compactLine: boolean) =>
+    parts.map((part, index) => {
+      if (part.kind === "pr")
+        return (
+          <PrBadge
+            key={index}
+            pr={part.pr}
+            theme={theme}
+            pressable={!touch}
+            number={!compactLine || (highlight !== null && prNumberMatches(part.pr, highlight))}
+            words={part.words && !compactLine}
+            highlight={highlight}
+            lineHeight={compactLine ? 16 : 14}
+            onOpen={env.openPr}
+          />
+        );
+      if (compactLine && part.kind !== "glyph") return null;
+      return (
+        <LinePiece
+          key={index}
+          part={part}
+          theme={theme}
+          lineHeight={compactLine ? 16 : 14}
+          iconOnly={compactLine}
+        />
+      );
+    });
+  // Time, then the trailing action, at the end of the title line. Touch puts the action below.
+  const queueEnd = queue ? (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        flexShrink: 0,
+        marginLeft: "auto",
+        paddingLeft: 6,
+        marginRight: !compact && showKebab && (dense || !queue.action) ? 18 : 0,
+      }}
+    >
+      {dense ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          {queueParts(queue.line2, true)}
+        </View>
+      ) : null}
+      {time}
+      {touch ? null : actionButton}
+    </View>
+  ) : null;
+
   const label = (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0 }}>
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        minWidth: 0,
+        minHeight: queue?.action && !dense ? (touch ? 28 : 20) : undefined,
+      }}
+    >
       <Text
         numberOfLines={1}
         selectable={false}
@@ -674,6 +768,7 @@ export const Row = memo(function Row({
           {inlineWorkers ? `${inline ? " · " : ""}${inlineWorkers}` : null}
         </Text>
       ) : null}
+      {queueEnd}
     </View>
   );
 
@@ -707,7 +802,32 @@ export const Row = memo(function Row({
       </>
     ) : null;
   let secondary: ReactNode = null;
-  if (workspace && twoLines) {
+  if (queue && twoLines) {
+    secondary = (
+      <>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}>
+          {detail?.workerOf ? <Icon name="CornerDownRight" size={10} color={muted} /> : null}
+          {queueParts(queue.line2, false)}
+        </View>
+        {queue.line3 ? (
+          <Text
+            numberOfLines={1}
+            selectable={false}
+            style={{ ...secondaryText, color: toneColor(queue.line3.tone, theme) }}
+          >
+            {queue.line3.text}
+          </Text>
+        ) : null}
+        {touch && actionButton ? (
+          <View
+            style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 4, marginBottom: 2 }}
+          >
+            {actionButton}
+          </View>
+        ) : null}
+      </>
+    );
+  } else if (workspace && twoLines) {
     const extras: string[] = [];
     if (workspace.workers.length > 0) extras.push(plural(workspace.workers.length, "worker"));
     const worker = detail?.workerOf ? (
@@ -756,11 +876,10 @@ export const Row = memo(function Row({
   if (row.kind === "folder") count = row.node.projectCount;
   else if (row.kind === "project") count = row.node.workspaceCount;
   else if (section) count = section.count;
-  const since = detail?.since ?? null;
   const showCounts = counts !== null && countEntries(counts).length > 0;
   // Compact: PR state then CI, no words; `#N` only while the query matches it.
   const prMini =
-    dense && pr ? (
+    dense && pr && !queue ? (
       <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
         <PrBadge
           pr={pr}
@@ -776,8 +895,10 @@ export const Row = memo(function Row({
       </View>
     ) : null;
 
+  // Queue rows show their time on the title line.
+  const trailTime = queue ? null : time;
   const trail =
-    showCounts || row.aggregate || count !== null || since !== null || prMini ? (
+    showCounts || row.aggregate || count !== null || trailTime || prMini ? (
       <View
         style={{
           flexDirection: "row",
@@ -805,13 +926,7 @@ export const Row = memo(function Row({
             ) : null}
           </>
         )}
-        {since !== null && detail ? (
-          <RelativeTime
-            at={since}
-            color={muted}
-            label={detail.sinceKind === "status" ? "time in this status" : "since last activity"}
-          />
-        ) : null}
+        {trailTime}
       </View>
     ) : null;
 
@@ -835,7 +950,12 @@ export const Row = memo(function Row({
           (state as { hovered?: boolean }).hovered || state.pressed
             ? theme.colors.surface2
             : background,
-        ...(compact ? {} : { position: "absolute", right: 4, top: twoLines ? 8 : dense ? 1 : 2 }),
+        ...(compact
+          ? {}
+          : queue?.action && twoLines
+            ? // The action sits where the ⋯ would; put the ⋯ at the bottom instead.
+              { position: "absolute", right: 4, bottom: 2 }
+            : { position: "absolute", right: 4, top: twoLines ? 8 : dense ? 1 : 2 }),
       })}
     >
       <Icon name="Ellipsis" size={14} color={muted} />
