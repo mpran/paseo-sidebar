@@ -92,7 +92,7 @@ import { QueueEmpty, Strip } from "./queues";
 import { Divider, EmptyRow, INDENT, Row, RowContext, type RowEnvironment, rowName } from "./rows";
 import { ClockContext, useMinuteClock } from "./use-clock";
 import { Toast, useViewToast } from "./toast";
-import { useAgentDetails, useAgentTitles, useEntities } from "./use-entities";
+import { useAgentDetails, useAgentTitles, useEntities, useQueueFields } from "./use-entities";
 import { useLayout } from "./use-layout";
 import {
   PrFeed,
@@ -226,9 +226,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   const feed = useFeedData(prStore, mode === "ship");
   const agentDetails = useAgentDetails(mode === "ship");
+  const queueFields = useQueueFields(mode === "ship");
   const shipInput = useMemo<ShipInput>(
-    () => ({ ...viewInput, ...feed, agents: agentDetails.agents }),
-    [viewInput, feed.prs, feed.gits, feed.health, agentDetails.agents],
+    () => ({ ...viewInput, ...feed, agents: agentDetails.agents, fields: queueFields }),
+    [viewInput, feed.prs, feed.gits, feed.health, agentDetails.agents, queueFields],
   );
 
   // ---------------------------------------------------------------- held row

@@ -1,4 +1,4 @@
-import type { AgentDetail } from "./entities";
+import type { AgentDetail, QueueFields } from "./entities";
 import { type GitInfo, unpushed } from "./git";
 import type { FeedHealth, PrInfo } from "./pr";
 import { OPEN_PR_PROMPT, checkNames, fixPrompt, needsAnswer, primaryAgent } from "./prompts";
@@ -14,7 +14,7 @@ import {
   text,
 } from "./queues";
 import type { Indicator } from "./status";
-import type { WorkspaceInfo } from "./tree";
+import type { DiffStat, WorkspaceInfo, WorkspaceKind } from "./tree";
 import {
   type SectionNode,
   type ViewInput,
@@ -50,7 +50,7 @@ export function shipSectionKey(id: ShipSectionId): string {
  * only with a PR; without one, a finished worktree with unpushed work has No PR yet.
  */
 export function shipBucket(
-  workspace: Pick<WorkspaceInfo, "indicator" | "kind">,
+  workspace: { indicator: Indicator; kind: WorkspaceKind | null },
   pr: PrInfo | null,
   git: GitInfo | null,
 ): ShipSectionId | null {
@@ -80,11 +80,17 @@ export interface ShipInput extends ViewInput {
   health: FeedHealth;
   /** Agent snapshots, for the prompt target. */
   agents: readonly AgentDetail[];
+  /** Kind and diff size by workspace ref key; a workspace without an entry has neither yet. */
+  fields: ReadonlyMap<string, QueueFields>;
+}
+
+function diffStatOf(input: ShipInput, workspace: WorkspaceInfo): DiffStat | null {
+  return input.fields.get(workspace.key)?.diffStat ?? null;
 }
 
 function bucketOf(input: ShipInput, workspace: WorkspaceInfo): ShipSectionId | null {
   return shipBucket(
-    workspace,
+    { indicator: workspace.indicator, kind: input.fields.get(workspace.key)?.kind ?? null },
     input.prs.get(workspace.key) ?? null,
     input.health.git ? (input.gits.get(workspace.key) ?? null) : null,
   );
@@ -145,6 +151,7 @@ function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectio
   const git = input.health.git ? (input.gits.get(workspace.key) ?? null) : null;
   const name = input.index.projectName.get(workspace.projectKey);
   const project = name === undefined ? null : shortName(name);
+  const diffStat = diffStatOf(input, workspace);
   const tail = (parts: LinePart[]): LinePart[] =>
     project === null ? parts : [...parts, SEPARATOR, text(project)];
   let line2: LinePart[];
@@ -153,7 +160,7 @@ function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectio
   switch (section) {
     case "merge":
       line2 = [
-        ...gates(pr, workspace.diffStat),
+        ...gates(pr, diffStat),
         ...(pr?.mergeable === "UNKNOWN"
           ? [text("mergeable unknown")]
           : project === null
@@ -163,11 +170,11 @@ function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectio
       if (pr) action = { id: "openPr", label: "Open PR", icon: "ExternalLink", kind: "primary", url: pr.url };
       break;
     case "review":
-      line2 = [...gates(pr, workspace.diffStat), ...(project === null ? [] : [text(project)])];
+      line2 = [...gates(pr, diffStat), ...(project === null ? [] : [text(project)])];
       action = { id: "review", label: "Review", icon: null, kind: "primary" };
       break;
     case "blocked": {
-      line2 = [...gates(pr, workspace.diffStat), ...(project === null ? [] : [text(project)])];
+      line2 = [...gates(pr, diffStat), ...(project === null ? [] : [text(project)])];
       const reasons = pr ? blockedReasons(pr) : [];
       if (reasons.length > 0) line3 = { text: reasons.join(" · "), tone: "danger" };
       const prompt = pr ? fixPrompt(pr) : null;
@@ -176,13 +183,13 @@ function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectio
     }
     case "nopr": {
       const what = unpushed(git).reasons[0] ?? "nothing unpushed";
-      const size = sizeGate(workspace.diffStat);
+      const size = sizeGate(diffStat);
       line2 = tail([text(what, null), ...(size ? [size] : [])]);
       action = promptAction(input, workspace, "Open a PR", "default", OPEN_PR_PROMPT);
       break;
     }
     case "flight":
-      line2 = tail([...gates(pr, workspace.diffStat), text(flightWord(workspace, pr))]);
+      line2 = tail([...gates(pr, diffStat), text(flightWord(workspace, pr))]);
       break;
     case "landed": {
       const parts: LinePart[] = pr ? [{ kind: "pr", pr, words: false }, text(pr.state)] : [];

@@ -3,10 +3,12 @@ import {
   decodeAgent,
   decodeAgentDetail,
   decodeAgentTitles,
+  decodeQueueFields,
   decodeWorkspace,
   encodeAgent,
   encodeAgentDetail,
   encodeAgentTitle,
+  encodeQueueFields,
   encodeWorkspace,
   hasSearchableTitle,
 } from "../shared/entities";
@@ -46,8 +48,6 @@ describe("workspace encoding", () => {
       statusEnteredAt: Date.parse("2026-11-12T10:00:00.000Z"),
       lastPromptAt: Date.parse("2026-11-12T09:30:00.000Z"),
       createdAt: Date.parse("2026-11-01T08:00:00.000Z"),
-      kind: "worktree",
-      diffStat: { additions: 12, deletions: 3 },
     });
   });
 
@@ -79,8 +79,6 @@ describe("workspace encoding", () => {
       statusEnteredAt: null,
       lastPromptAt: null,
       createdAt: null,
-      kind: "local_checkout",
-      diffStat: null,
     });
   });
 
@@ -103,6 +101,46 @@ describe("workspace encoding", () => {
       diffStat: null,
     });
     expect(encodeWorkspace(make())).toBe(encodeWorkspace(make()));
+  });
+});
+
+describe("queue-only workspace fields", () => {
+  const base = {
+    ref: ref("w4"),
+    project: ref("p1"),
+    name: "n",
+    title: null,
+    branch: "b",
+    pinnedAt: null,
+    indicator: "done" as const,
+    indicatorLabel: null,
+    parentAgent: null,
+    archivingAt: null,
+    statusEnteredAt: null,
+    lastPromptAt: null,
+    createdAt: null,
+    kind: "worktree" as const,
+    diffStat: { additions: 1, deletions: 0 },
+  };
+
+  it("leaves kind and diffStat out of the base encoding, so a git refresh doesn't change it", () => {
+    const refreshed = { ...base, kind: "checkout" as const, diffStat: { additions: 40, deletions: 9 } };
+    expect(encodeWorkspace(refreshed)).toBe(encodeWorkspace(base));
+    const decoded = decodeWorkspace(base.ref.key, encodeWorkspace(base));
+    expect(decoded).not.toHaveProperty("kind");
+    expect(decoded).not.toHaveProperty("diffStat");
+  });
+
+  it("carries kind and diffStat in the queue encoding", () => {
+    expect(decodeQueueFields(encodeQueueFields(base))).toEqual({
+      kind: "worktree",
+      diffStat: { additions: 1, deletions: 0 },
+    });
+    expect(decodeQueueFields(encodeQueueFields({ ...base, kind: "local_checkout", diffStat: null }))).toEqual({
+      kind: "local_checkout",
+      diffStat: null,
+    });
+    expect(encodeQueueFields({ ...base, diffStat: { additions: 2, deletions: 0 } })).not.toBe(encodeQueueFields(base));
   });
 });
 

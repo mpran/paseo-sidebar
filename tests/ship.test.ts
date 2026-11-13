@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentDetail } from "../shared/entities";
+import type { AgentDetail, QueueFields } from "../shared/entities";
 import type { GitInfo } from "../shared/git";
 import type { FeedHealth, PrInfo } from "../shared/pr";
 import { ciGate, conflictGate, lineText, reviewGate, sizeGate } from "../shared/queues";
@@ -14,7 +14,16 @@ import {
 } from "../shared/ship";
 import type { WorkspaceInfo } from "../shared/tree";
 import { type SectionNode, searchSections } from "../shared/views";
-import { HOUR, MIDNIGHT, input, key, ws } from "./fixtures";
+import { HOUR, MIDNIGHT, input, key, ws as baseWs } from "./fixtures";
+
+/** A workspace with the queue-only fields Ship reads from its own query. */
+type ShipWs = WorkspaceInfo & QueueFields;
+
+const ws = (
+  id: string,
+  project: string,
+  { kind = "worktree", diffStat = null, ...options }: Partial<Omit<ShipWs, "key" | "projectKey">> = {},
+): ShipWs => ({ ...baseWs(id, project, options), kind, diffStat });
 
 const pr = (fields: Partial<PrInfo> = {}): PrInfo => ({
   number: 412,
@@ -40,7 +49,7 @@ const ci = (state: "passed" | "failed" | "running", passing = 0, failing = 0, ru
 
 describe("shipBucket", () => {
   const done = ws("w", "brain");
-  const bucket = (workspace: WorkspaceInfo, info: PrInfo | null, gitInfo: GitInfo | null = clean) =>
+  const bucket = (workspace: ShipWs, info: PrInfo | null, gitInfo: GitInfo | null = clean) =>
     shipBucket(workspace, info, gitInfo);
 
   it("lands merged and closed PRs", () => {
@@ -92,6 +101,8 @@ describe("shipBucket", () => {
     expect(bucket({ ...done, indicator: "running" }, null, git(true, 0))).toBeNull();
     expect(bucket({ ...done, indicator: "needs_input" }, null, git(true, 0))).toBeNull();
     expect(bucket({ ...done, kind: "local_checkout" }, null, git(true, 3))).toBeNull();
+    // Kind comes from the queue query; until it's there the workspace isn't known to be a worktree.
+    expect(shipBucket({ indicator: "done", kind: null }, null, git(true, 3))).toBeNull();
     expect(bucket(done, null, git(null, null))).toBeNull();
     expect(bucket(done, null, { runtime: null, scripts: [] })).toBeNull();
     expect(bucket(done, null, null)).toBeNull();
@@ -159,7 +170,7 @@ describe("gates", () => {
 const healthy: FeedHealth = { pr: true, git: true };
 
 function shipInput(
-  workspaces: WorkspaceInfo[],
+  workspaces: ShipWs[],
   data: { prs?: Record<string, PrInfo>; gits?: Record<string, GitInfo> } = {},
   options: { health?: FeedHealth; agents?: AgentDetail[] } = {},
 ): ShipInput {
@@ -172,6 +183,9 @@ function shipInput(
     gits,
     health: options.health ?? healthy,
     agents: options.agents ?? [],
+    fields: new Map(
+      workspaces.map((workspace) => [workspace.key, { kind: workspace.kind, diffStat: workspace.diffStat }]),
+    ),
   };
 }
 
@@ -381,7 +395,7 @@ describe("shipSections", () => {
 
 describe("Ship rows", () => {
   const one = (
-    workspace: WorkspaceInfo,
+    workspace: ShipWs,
     info: PrInfo | null,
     options: { git?: GitInfo; agents?: AgentDetail[]; health?: FeedHealth } = {},
   ) => {

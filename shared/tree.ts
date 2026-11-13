@@ -36,8 +36,6 @@ export interface WorkspaceInfo {
   /** Epoch ms of the last user prompt, or null. */
   lastPromptAt: number | null;
   createdAt: number | null;
-  kind: WorkspaceKind;
-  diffStat: DiffStat | null;
 }
 
 export interface AgentInfo {

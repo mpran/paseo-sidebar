@@ -9,13 +9,16 @@ import {
 import { useMemo } from "react";
 import {
   type AgentDetail,
+  type QueueFields,
   decodeAgent,
   decodeAgentDetail,
   decodeAgentTitles,
+  decodeQueueFields,
   decodeWorkspace,
   encodeAgent,
   encodeAgentDetail,
   encodeAgentTitle,
+  encodeQueueFields,
   encodeWorkspace,
   hasSearchableTitle,
 } from "../shared/entities";
@@ -139,5 +142,25 @@ export function useAgentDetails(enabled: boolean): AgentDetails {
       refs.set(group.key, ref);
     }
     return { agents, refs };
+  }, [groups]);
+}
+
+const NO_FIELDS: ReadonlyMap<string, QueueFields> = new Map();
+
+/**
+ * Workspace kind and diff size by ref key, for the queue modes. Off unless `enabled`, so a git
+ * refresh that changes `diffStat` doesn't re-render Folders, Focus or All open.
+ */
+export function useQueueFields(enabled: boolean): ReadonlyMap<string, QueueFields> {
+  const groups = useWorkspaces({
+    where: () => enabled,
+    groupBy: (workspace) => ({ key: workspace.ref.key, title: encodeQueueFields(workspace) }),
+  });
+  return useMemo(() => {
+    if (groups.length === 0) return NO_FIELDS;
+    const fields = new Map<string, QueueFields>();
+    for (const group of groups)
+      if (group.title !== null) fields.set(group.key, decodeQueueFields(group.title));
+    return fields;
   }, [groups]);
 }

@@ -18,8 +18,6 @@ export interface WorkspaceFields {
   readonly statusEnteredAt: string | null;
   readonly lastPromptAt: string | null;
   readonly createdAt: string | null;
-  readonly kind: WorkspaceKind;
-  readonly diffStat: { readonly additions: number; readonly deletions: number } | null;
 }
 
 type EncodedWorkspace = [
@@ -35,8 +33,6 @@ type EncodedWorkspace = [
   string | null,
   string | null,
   string | null,
-  WorkspaceKind,
-  DiffStat | null,
 ];
 
 export function encodeWorkspace(workspace: WorkspaceFields): string {
@@ -53,12 +49,35 @@ export function encodeWorkspace(workspace: WorkspaceFields): string {
     workspace.statusEnteredAt,
     workspace.lastPromptAt,
     workspace.createdAt,
-    workspace.kind,
-    workspace.diffStat
-      ? { additions: workspace.diffStat.additions, deletions: workspace.diffStat.deletions }
-      : null,
   ];
   return JSON.stringify(fields);
+}
+
+/**
+ * Fields only the queue modes read, in their own query: `diffStat` changes on every git refresh,
+ * and in the base encoding it would re-render Folders, Focus and All open each time.
+ */
+export interface QueueFields {
+  kind: WorkspaceKind;
+  diffStat: DiffStat | null;
+}
+
+export interface QueueFieldSource {
+  readonly kind: WorkspaceKind;
+  readonly diffStat: { readonly additions: number; readonly deletions: number } | null;
+}
+
+export function encodeQueueFields(workspace: QueueFieldSource): string {
+  const { kind, diffStat } = workspace;
+  return JSON.stringify([
+    kind,
+    diffStat ? { additions: diffStat.additions, deletions: diffStat.deletions } : null,
+  ]);
+}
+
+export function decodeQueueFields(encoded: string): QueueFields {
+  const [kind, diffStat] = JSON.parse(encoded) as [WorkspaceKind, DiffStat | null];
+  return { kind, diffStat };
 }
 
 /** Milliseconds since the epoch, or null for a missing or unparsable ISO time. */
@@ -82,8 +101,6 @@ export function decodeWorkspace(key: string, encoded: string): WorkspaceInfo {
     statusEnteredAt,
     lastPromptAt,
     createdAt,
-    kind,
-    diffStat,
   ] = JSON.parse(encoded) as EncodedWorkspace;
   return {
     key,
@@ -99,8 +116,6 @@ export function decodeWorkspace(key: string, encoded: string): WorkspaceInfo {
     statusEnteredAt: parseTime(statusEnteredAt),
     lastPromptAt: parseTime(lastPromptAt),
     createdAt: parseTime(createdAt),
-    kind,
-    diffStat,
   };
 }
 
