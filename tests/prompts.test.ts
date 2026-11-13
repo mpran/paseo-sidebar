@@ -78,6 +78,13 @@ describe("fixPrompt", () => {
   });
 });
 
+describe("fixPrompt without parts", () => {
+  it("is null when nothing blocks the PR", () => {
+    expect(fixPrompt(pr())).toBeNull();
+    expect(fixPrompt(pr({ ci: { state: "passed", counts: null }, review: "approved" }))).toBeNull();
+  });
+});
+
 describe("checkNames", () => {
   it("lists up to five names, then how many more", () => {
     expect(checkNames(["a", "b", "c", "d", "e"])).toBe("a, b, c, d, e");

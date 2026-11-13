@@ -170,7 +170,8 @@ function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectio
       line2 = [...gates(pr, workspace.diffStat), ...(project === null ? [] : [text(project)])];
       const reasons = pr ? blockedReasons(pr) : [];
       if (reasons.length > 0) line3 = { text: reasons.join(" · "), tone: "danger" };
-      if (pr) action = promptAction(input, workspace, "Fix", "primary", fixPrompt(pr));
+      const prompt = pr ? fixPrompt(pr) : null;
+      if (prompt !== null) action = promptAction(input, workspace, "Fix", "primary", prompt);
       break;
     }
     case "nopr": {
@@ -209,6 +210,21 @@ function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectio
   return { line2, line3, action, tooltip };
 }
 
+/**
+ * A row's lines for the section it shows in. A held row that has since left that section takes
+ * its action from the section it now belongs to, or has none, so it never offers a stale one.
+ */
+function heldRow(
+  input: ShipInput,
+  workspace: WorkspaceInfo,
+  section: ShipSectionId,
+  current: ShipSectionId | null,
+): QueueRow {
+  const row = shipRow(input, workspace, section);
+  if (current === section) return row;
+  return { ...row, action: current === null ? null : shipRow(input, workspace, current).action };
+}
+
 export interface ShipResult {
   sections: SectionNode[];
   /** The PR family is in error: Ship can't sort anything. */
@@ -224,13 +240,17 @@ export function shipSections(input: ShipInput, hold: QueueHold | null): ShipResu
   const workspaces = activeWorkspaces(input);
   const byKey = new Map(workspaces.map((workspace) => [workspace.key, workspace]));
   const held = hold?.mode === "ship" ? hold : null;
-  const buckets = new Map<ShipSectionId, { workspace: WorkspaceInfo; activity: number | null }[]>();
+  const buckets = new Map<
+    ShipSectionId,
+    { workspace: WorkspaceInfo; activity: number | null; current: ShipSectionId | null }[]
+  >();
   for (const workspace of workspaces) {
     const isHeld = held?.workspaceKey === workspace.key;
-    const id = isHeld ? (held.section as ShipSectionId) : bucketOf(input, workspace);
+    const current = bucketOf(input, workspace);
+    const id = isHeld ? (held.section as ShipSectionId) : current;
     if (id === null || (id === "nopr" && !input.health.git)) continue;
     const list = buckets.get(id) ?? [];
-    list.push({ workspace, activity: isHeld ? held.activity : lastActivity(workspace) });
+    list.push({ workspace, activity: isHeld ? held.activity : lastActivity(workspace), current });
     buckets.set(id, list);
   }
   const sections: SectionNode[] = [];
@@ -238,10 +258,10 @@ export function shipSections(input: ShipInput, hold: QueueHold | null): ShipResu
     const list = buckets.get(definition.id);
     if (!list) continue;
     const key = shipSectionKey(definition.id);
-    const rows = list.sort(oldestFirst).map(({ workspace }) =>
+    const rows = list.sort(oldestFirst).map(({ workspace, current }) =>
       workspaceRow(workspace, `${key}/${workspace.key}`, {
         detail: flatDetail(input, byKey, workspace, "activity"),
-        queue: shipRow(input, workspace, definition.id),
+        queue: heldRow(input, workspace, definition.id, current),
       }),
     );
     sections.push(sectionNode(key, definition.label, definition.icon, rows, { tone: definition.tone }));

@@ -315,6 +315,43 @@ describe("shipSections", () => {
     expect(titles(find(released, "flight"))).toEqual(["B"]);
   });
 
+  it("a held Blocked row whose CI went green offers its current action, not Fix", () => {
+    const workspaces = [ws("a", "brain", { title: "A" })];
+    const agents = [agent("a1", "a")];
+    const blocked = shipInput(workspaces, { prs: { a: pr({ ci: ci("failed", 0, 1), failing: ["lint"] }) } }, { agents });
+    const hold = captureShipHold(workspaces[0]!, blocked);
+    expect(hold?.section).toBe("blocked");
+    const green = shipInput(workspaces, { prs: { a: pr({ ci: ci("passed", 1) }) } }, { agents });
+    const { sections } = shipSections(green, hold);
+    expect(titles(find(sections, "blocked"))).toEqual(["A"]);
+    const queue = row(sections, "blocked");
+    expect(queue.action).toEqual({ id: "review", label: "Review", icon: null, kind: "primary" });
+    expect(queue.line3).toBeNull();
+  });
+
+  it("a held Blocked row that nothing blocks and no bucket lists has no action", () => {
+    const workspaces = [ws("a", "brain", { title: "A" })];
+    const agents = [agent("a1", "a")];
+    const blocked = shipInput(workspaces, { prs: { a: pr({ review: "changes_requested" }) } }, { agents });
+    const hold = captureShipHold(workspaces[0]!, blocked);
+    const gone = shipSections(shipInput(workspaces, {}, { agents }), hold).sections;
+    expect(row(gone, "blocked").action).toBeNull();
+  });
+
+  it("a held No PR yet row that now has a PR doesn't offer Open a PR", () => {
+    const workspaces = [ws("a", "brain", { title: "A" })];
+    const agents = [agent("a1", "a")];
+    const unpushedWork = shipInput(workspaces, { gits: { a: git(false, null, 2) } }, { agents });
+    const hold = captureShipHold(workspaces[0]!, unpushedWork);
+    expect(hold?.section).toBe("nopr");
+    const opened = shipInput(workspaces, { prs: { a: pr() }, gits: { a: clean } }, { agents });
+    const { sections } = shipSections(opened, hold);
+    expect(titles(find(sections, "nopr"))).toEqual(["A"]);
+    expect(row(sections, "nopr").action).toEqual({ id: "review", label: "Review", icon: null, kind: "primary" });
+    const pushed = shipSections(shipInput(workspaces, { gits: { a: clean } }, { agents }), hold).sections;
+    expect(row(pushed, "nopr").action).toBeNull();
+  });
+
   it("ignores a hold from another mode or for a workspace that's gone", () => {
     const workspaces = [ws("a", "brain", { title: "A" })];
     const prs = { a: pr({ review: "approved" }) };

@@ -33,8 +33,10 @@ export function fixParts(pr: PrInfo): string[] {
   return parts;
 }
 
-export function fixPrompt(pr: PrInfo): string {
-  return `PR #${pr.number}: ${fixParts(pr).join("; ")}. Push when green.`;
+/** The Fix prompt, or null when nothing blocks the PR: there is nothing to ask for. */
+export function fixPrompt(pr: PrInfo): string | null {
+  const parts = fixParts(pr);
+  return parts.length === 0 ? null : `PR #${pr.number}: ${parts.join("; ")}. Push when green.`;
 }
 
 export type PromptPurpose = "retry" | "prompt";
