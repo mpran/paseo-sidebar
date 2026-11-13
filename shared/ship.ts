@@ -1,5 +1,4 @@
 import type { AgentDetail, QueueFields } from "./entities";
-import { sameValue } from "./equal";
 import { type ArchiveRisk, type GitInfo, archiveRisk, unpushed } from "./git";
 import type { FeedHealth, PrInfo } from "./pr";
 import {
@@ -23,7 +22,7 @@ import {
   text,
 } from "./queues";
 import type { Indicator } from "./status";
-import type { DiffStat, WorkspaceInfo, WorkspaceKind, WorkspaceNode } from "./tree";
+import type { DiffStat, WorkspaceInfo, WorkspaceKind } from "./tree";
 import {
   type SectionNode,
   type ViewInput,
@@ -31,6 +30,7 @@ import {
   compareText,
   flatDetail,
   lastActivity,
+  nodeReuser,
   sectionNode,
   shortName,
   titleOf,
@@ -290,16 +290,7 @@ export function shipSections(
     list.push({ workspace, activity: hold ? hold.activity : lastActivity(workspace), current });
     buckets.set(id, list);
   }
-  const before = new Map<string, SectionNode | WorkspaceNode>();
-  for (const section of previous?.sections ?? []) {
-    before.set(section.key, section);
-    for (const node of section.children) before.set(node.key, node);
-  }
-  // Reused children are the same objects, so a section's comparison stops at them.
-  const reuse = <T extends SectionNode | WorkspaceNode>(next: T): T => {
-    const old = before.get(next.key);
-    return old !== undefined && sameValue(old, next) ? (old as T) : next;
-  };
+  const reuse = nodeReuser(previous?.sections ?? []);
   const sections: SectionNode[] = [];
   for (const definition of SECTIONS) {
     const list = buckets.get(definition.id);

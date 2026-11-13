@@ -41,12 +41,36 @@ export type QueueAction =
       reasons: readonly string[];
       /** A merged PR whose remote branch is gone: its own confirmation. */
       branchDeleted?: true;
+    }
+  | {
+      id: "kill";
+      label: string;
+      icon: string | null;
+      kind: ActionKind;
+      /** What Kill stops; never empty. */
+      targets: readonly KillTarget[];
+    }
+  | {
+      id: "archiveAll";
+      label: string;
+      icon: string | null;
+      kind: ActionKind;
+      /** The rows it archives, in list order; the runner re-checks each. */
+      workspaceKeys: readonly string[];
     };
+
+/** A terminal Kill stops: one the terminal list shows (by ref key), or a script's by id. */
+export interface KillTarget {
+  terminalKey: string | null;
+  terminalId: string;
+}
 
 export interface QueueRow {
   line2: readonly LinePart[];
   /** A third line, e.g. Blocked's reasons in the danger colour. */
   line3: { text: string; tone: Tone } | null;
+  /** A third line of parts, e.g. Holds work's PR badge, state, idle time and project. */
+  line3Parts?: readonly LinePart[];
   action: QueueAction | null;
   /** What archiving from the row menu risks, for its confirmation; unset when unknown. */
   risk?: ArchiveRisk;

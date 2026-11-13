@@ -1,6 +1,7 @@
+import { sameValue } from "./equal";
 import { type Indicator, worstIndicator } from "./status";
 import type { GroupBy, ShownAbove } from "./layout";
-import type { QueueRow } from "./queues";
+import type { QueueAction, QueueRow } from "./queues";
 import { contains, coveringAgents } from "./search";
 import {
   type FolderNode,
@@ -90,6 +91,10 @@ export interface SectionNode {
   children: WorkspaceNode[];
   /** Rows inside, nested workers included. */
   count: number;
+  /** Desktop tooltip on the header, e.g. what a queue section means. */
+  tooltip?: string;
+  /** A header button shown while the section is expanded, e.g. Archive all. */
+  action?: QueueAction;
 }
 
 /** The text after the last "/" of a project's display name, or the whole name. */
@@ -205,7 +210,12 @@ export function sectionNode(
   label: string,
   icon: string,
   children: WorkspaceNode[],
-  options: { tone?: Indicator | null; projectKey?: string | null } = {},
+  options: {
+    tone?: Indicator | null;
+    projectKey?: string | null;
+    tooltip?: string | null;
+    action?: QueueAction | null;
+  } = {},
 ): SectionNode {
   return {
     kind: "section",
@@ -216,6 +226,27 @@ export function sectionNode(
     projectKey: options.projectKey ?? null,
     children,
     count: countRows(children),
+    ...(options.tooltip ? { tooltip: options.tooltip } : {}),
+    ...(options.action ? { action: options.action } : {}),
+  };
+}
+
+/**
+ * Returns the node from `previous` sections with the same key when it's structurally equal, so
+ * unchanged rows keep their identity and don't re-render. Reused children are the same objects,
+ * so a section's comparison stops at them.
+ */
+export function nodeReuser(
+  previous: readonly SectionNode[],
+): <T extends SectionNode | WorkspaceNode>(next: T) => T {
+  const before = new Map<string, SectionNode | WorkspaceNode>();
+  for (const section of previous) {
+    before.set(section.key, section);
+    for (const node of section.children) before.set(node.key, node);
+  }
+  return (next) => {
+    const old = before.get(next.key);
+    return old !== undefined && sameValue(old, next) ? (old as typeof next) : next;
   };
 }
 
