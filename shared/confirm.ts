@@ -5,7 +5,11 @@ export interface Confirmation {
   message: string;
   /** Label of the destructive button. */
   confirmLabel: string;
+  /** Names shown under the message, e.g. the workspaces Archive all takes. */
+  list?: readonly string[];
 }
+
+const FINAL = "Its agents and terminals stop. This can't be undone from here.";
 
 function quoted(name: string): string {
   return `“${name}”`;
@@ -43,7 +47,35 @@ export function archiveConfirmation(
   const work = reasons.length > 0 ? `It has ${reasons.join(" and ")}. ` : "";
   return {
     title: `Archive ${quoted(workspaceName)}?`,
-    message: `${work}Its agents and terminals stop. This can't be undone from here.`,
+    message: `${work}${FINAL}`,
     confirmLabel: "Archive",
+  };
+}
+
+
+/** A merged PR whose remote branch is gone: nothing can show commits made after the merge. */
+export function branchDeletedConfirmation(workspaceName: string): Confirmation {
+  return {
+    title: `Archive ${quoted(workspaceName)}?`,
+    message: `Its PR was merged and the remote branch is gone, so commits made after the merge can't be checked. ${FINAL}`,
+    confirmLabel: "Archive",
+  };
+}
+
+/** Archive all: the names are fixed when the dialog opens. */
+export function archiveAllConfirmation(names: readonly string[]): Confirmation {
+  return {
+    title: `Archive ${counted(names.length, "workspace")}?`,
+    message: "Their agents and terminals stop. This can't be undone from here.",
+    confirmLabel: "Archive",
+    list: [...names],
+  };
+}
+
+export function killConfirmation(terminals: number, workspaceName: string): Confirmation {
+  return {
+    title: `Kill ${counted(terminals, "terminal")} in ${quoted(workspaceName)}?`,
+    message: "Their running commands stop. The workspace stays.",
+    confirmLabel: "Kill",
   };
 }

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { archiveConfirmation, deleteFolderConfirmation } from "../shared/confirm";
+import {
+  archiveAllConfirmation,
+  archiveConfirmation,
+  branchDeletedConfirmation,
+  deleteFolderConfirmation,
+  killConfirmation,
+} from "../shared/confirm";
 import { TOP_LEVEL } from "../shared/tree";
 
 const remove = (subfolders: number, projects: number, parentName = "Clients") =>
@@ -63,5 +69,38 @@ describe("archiveConfirmation", () => {
     expect(archiveConfirmation("Fix login", []).message).toBe(
       "Its agents and terminals stop. This can't be undone from here.",
     );
+  });
+});
+
+describe("branchDeletedConfirmation", () => {
+  it("says commits after the merge can't be checked", () => {
+    expect(branchDeletedConfirmation("Fix login")).toEqual({
+      title: "Archive “Fix login”?",
+      message:
+        "Its PR was merged and the remote branch is gone, so commits made after the merge can't be checked. Its agents and terminals stop. This can't be undone from here.",
+      confirmLabel: "Archive",
+    });
+  });
+});
+
+describe("archiveAllConfirmation", () => {
+  it("counts the workspaces and lists their names", () => {
+    expect(archiveAllConfirmation(["Fix login", "Rates"])).toEqual({
+      title: "Archive 2 workspaces?",
+      message: "Their agents and terminals stop. This can't be undone from here.",
+      confirmLabel: "Archive",
+      list: ["Fix login", "Rates"],
+    });
+  });
+});
+
+describe("killConfirmation", () => {
+  it("counts the terminals and says the workspace stays", () => {
+    expect(killConfirmation(3, "Fix login")).toEqual({
+      title: "Kill 3 terminals in “Fix login”?",
+      message: "Their running commands stop. The workspace stays.",
+      confirmLabel: "Kill",
+    });
+    expect(killConfirmation(1, "Fix login").title).toBe("Kill 1 terminal in “Fix login”?");
   });
 });
