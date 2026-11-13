@@ -99,6 +99,7 @@ export function ActionButton({
   touch,
   busy = false,
   disabled = false,
+  iconOnly = false,
   onPress,
 }: {
   label: string;
@@ -108,8 +109,13 @@ export function ActionButton({
   touch: boolean;
   busy?: boolean;
   disabled?: boolean;
+  /** Just the icon; the label is the accessible name and the desktop tooltip. */
+  iconOnly?: boolean;
   onPress(): void;
 }) {
+  const node = useRef<View | null>(null);
+  const tooltip = iconOnly && !touch ? label : null;
+  useEffect(() => setTooltip(node.current, tooltip), [tooltip]);
   const { colors } = theme;
   const text =
     kind === "primary"
@@ -122,6 +128,7 @@ export function ActionButton({
   const off = disabled || busy;
   return (
     <Pressable
+      ref={node}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: off, busy }}
@@ -136,7 +143,7 @@ export function ActionButton({
           gap: 4,
           flexShrink: 0,
           height: touch ? 28 : 20,
-          paddingHorizontal: touch ? 10 : 7,
+          paddingHorizontal: iconOnly ? (touch ? 7 : 4) : touch ? 10 : 7,
           borderRadius: 5,
           borderWidth: 1,
           borderColor: focused
@@ -165,35 +172,61 @@ export function ActionButton({
       ) : icon ? (
         <Icon name={icon} size={11} color={text} />
       ) : null}
-      <Text selectable={false} style={{ color: text, fontSize: 11, lineHeight: 14 }}>
-        {label}
-      </Text>
+      {iconOnly ? null : (
+        <Text selectable={false} style={{ color: text, fontSize: 11, lineHeight: 14 }}>
+          {label}
+        </Text>
+      )}
     </Pressable>
   );
 }
 
-/** The muted one-line summary under search. Hidden when it has nothing to say. */
-export function Strip({ text, theme }: { text: string; theme: PluginTheme }) {
+/** The muted one-line summary under search, with an optional trailing button. Hidden when empty. */
+export function Strip({
+  text,
+  theme,
+  touch = false,
+  action = null,
+}: {
+  text: string;
+  theme: PluginTheme;
+  touch?: boolean;
+  action?: { label: string; icon: string; onPress(): void } | null;
+}) {
   if (text === "") return null;
   return (
     <View
       accessibilityRole="summary"
       style={{
-        height: 26,
+        minHeight: 26,
         marginTop: 2,
         marginHorizontal: 4,
         paddingLeft: 12,
         paddingRight: 8,
-        justifyContent: "center",
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
       }}
     >
       <Text
         numberOfLines={1}
         selectable={false}
-        style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}
+        style={{ flexShrink: 1, minWidth: 0, color: theme.colors.foregroundMuted, fontSize: 11 }}
       >
         {text}
       </Text>
+      {action ? (
+        <View style={{ marginLeft: "auto" }}>
+          <ActionButton
+            label={action.label}
+            icon={action.icon}
+            kind="default"
+            theme={theme}
+            touch={touch}
+            onPress={action.onPress}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

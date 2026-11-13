@@ -47,6 +47,7 @@ import {
   type DropVerdict,
   attachDragSource,
   attachDropTarget,
+  blockContextMenuProps,
   contextMenuProps,
   setTooltip,
 } from "./web";
@@ -349,7 +350,7 @@ function accessibleLabel(
       return `${row.node.name}, project, ${plural(row.node.workspaceCount, "workspace")}${status}`;
     case "workspace": {
       const node = row.node;
-      const parts = [node.title, node.indicatorLabel ?? node.indicator];
+      const parts = [node.title, node.queue?.gone ? "no longer open" : (node.indicatorLabel ?? node.indicator)];
       if (node.queue?.title) parts.unshift(node.queue.title);
       if (node.detail?.context) parts.push(node.detail.context);
       else if (node.branch) parts.push(`branch ${node.branch}`);
@@ -584,7 +585,9 @@ export const Row = memo(function Row({
     });
   }, [env, folderId, row.key]);
 
-  const showKebab = !editing && (touch || hovered || focused || menuOpen);
+  // Catch up's Gone rows have no menu.
+  const inert = row.kind === "workspace" && row.node.queue?.gone === true;
+  const showKebab = !editing && !inert && (touch || hovered || focused || menuOpen);
   let background: string | undefined;
   if (drop === "ok" || flash) background = theme.colors.surface2;
   else if (selected) background = theme.colors.surface2;
@@ -608,7 +611,7 @@ export const Row = memo(function Row({
   useEffect(() => setTooltip(outer.current, rowTooltip), [rowTooltip]);
   const twoLines = workspace !== null && !dense;
   const muted = theme.colors.foregroundMuted;
-  const fade = workspace?.dim ? 0.45 : 1;
+  const fade = workspace?.dim || queue?.seen ? 0.45 : 1;
 
   const chevron = row.expandable ? (
     <Pressable
@@ -688,6 +691,7 @@ export const Row = memo(function Row({
         theme={theme}
         touch={touch}
         busy={busy}
+        iconOnly={"iconOnly" in queue.action}
         onPress={() => {
           if (queue.action) env.action(row, queue.action);
         }}
@@ -785,10 +789,11 @@ export const Row = memo(function Row({
               }
             : {
                 flexShrink: 1,
-                color: theme.colors.foreground,
+                color: queue?.gone ? muted : theme.colors.foreground,
                 fontSize: 12,
                 lineHeight: 16,
                 fontWeight: row.kind === "folder" || queue?.strong ? "500" : "400",
+                ...(queue?.gone ? { textDecorationLine: "line-through" as const } : {}),
               }
         }
       >
@@ -1039,7 +1044,11 @@ export const Row = memo(function Row({
         env.register(row.key, node);
       }}
       collapsable={false}
-      {...(editing ? {} : contextMenuProps((point) => env.openMenuAtPoint(row, point)))}
+      {...(inert
+        ? blockContextMenuProps()
+        : editing
+          ? {}
+          : contextMenuProps((point) => env.openMenuAtPoint(row, point)))}
       style={{ opacity: dragging ? 0.45 : 1 }}
     >
       {row.guides.map((depth) => (
@@ -1070,7 +1079,7 @@ export const Row = memo(function Row({
         onFocus={() => env.focused(row.key)}
         onBlur={() => env.blurred(row.key)}
         onPress={() => env.press(row)}
-        onLongPress={touch ? () => env.longPress(row) : undefined}
+        onLongPress={touch && !inert ? () => env.longPress(row) : undefined}
         onHoverIn={() => setHovered(true)}
         onHoverOut={() => setHovered(false)}
         style={{
