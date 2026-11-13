@@ -1,5 +1,5 @@
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
-import { openExternalUrl, usePaseo } from "@getpaseo/plugin/client";
+import { getPaseoClient, openExternalUrl, usePaseo } from "@getpaseo/plugin/client";
 import { Icon, Loading, ScrollView, TextInput, copyText } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -11,11 +11,30 @@ import {
   View,
 } from "react-native";
 import {
+  CLEANUP_FOOTER,
+  type CleanupInput,
+  type CleanupResult,
+  archiveSkippedToast,
+  bulkArchiveToast,
+  captureCleanupHold,
+  cleanupEmpty,
+  cleanupNotice,
+  cleanupSections,
+  cleanupStrip,
+  currentCleanupSection,
+  killToast,
+  restrictArchiveAll,
+  runBulkArchive,
+  runKills,
+} from "../shared/cleanup";
+import {
   type Confirmation,
+  archiveAllConfirmation,
   archiveConfirmation,
   archiveConfirmationFor,
   branchDeletedConfirmation,
   deleteFolderConfirmation,
+  killConfirmation,
 } from "../shared/confirm";
 import { type DragSubject, dropVerdict } from "../shared/drop";
 import type { Size } from "../shared/geometry";
@@ -55,7 +74,7 @@ import {
   nextAttempt,
   sentMessage,
 } from "../shared/prompts";
-import type { QueueAction, QueueHold } from "../shared/queues";
+import type { KillTarget, QueueAction, QueueHold } from "../shared/queues";
 import { searchTerms, searchTree, withOverrides } from "../shared/search";
 import {
   type ShipInput,
@@ -98,12 +117,13 @@ import {
   revealPath,
   searchSections,
   statusCounts,
+  titleOf,
 } from "../shared/views";
 import { Composer } from "./composer";
 import { ConfirmDialog } from "./confirm";
 import { InlineName } from "./inline-name";
 import { type Anchor, ChoiceList, FolderPickerList, MenuList, Popover, Sheet } from "./menu";
-import { QueueEmpty, Strip } from "./queues";
+import { QueueEmpty, QueueFooter, Strip } from "./queues";
 import { Divider, EmptyRow, INDENT, Row, RowContext, type RowEnvironment, rowName } from "./rows";
 import { ClockContext, useMinuteClock } from "./use-clock";
 import { Toast, useViewToast } from "./toast";
@@ -120,6 +140,7 @@ import {
   usePrFrom,
   usePrSearchText,
 } from "./use-pr-feed";
+import { useTerminalData } from "./use-terminals";
 import { useViewState } from "./use-view-state";
 import {
   type ContextMenuPoint,
@@ -251,14 +272,24 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   // ---------------------------------------------------------------- queue data
 
-  const feed = useFeedData(prStore, mode === "ship");
-  const feedLoaded = useFeedLoaded(prStore, mode === "ship");
-  const agentDetails = useAgentDetails(mode === "ship");
-  const queueFields = useQueueFields(mode === "ship");
+  // Ship and Cleanup sort by PR and git state, agents and the workspace kind.
+  const sortsByFeed = mode === "ship" || mode === "cleanup";
+  const feed = useFeedData(prStore, sortsByFeed);
+  const feedLoaded = useFeedLoaded(prStore, sortsByFeed);
+  const agentDetails = useAgentDetails(sortsByFeed);
+  const queueFields = useQueueFields(sortsByFeed);
   const shipInput = useMemo<ShipInput>(
     () => ({ ...viewInput, ...feed, agents: agentDetails.agents, fields: queueFields }),
     [viewInput, feed.prs, feed.gits, feed.health, agentDetails.agents, queueFields],
   );
+  const terminals = useTerminalData(mode === "cleanup");
+  const cleanupInput = useMemo<CleanupInput>(
+    () => ({ ...shipInput, terminals: terminals.data.byWorkspace, now }),
+    [shipInput, terminals.data.byWorkspace, now],
+  );
+  // What a confirm re-checks against: the data as of the latest render.
+  const cleanupInputRef = useRef(cleanupInput);
+  cleanupInputRef.current = cleanupInput;
 
   // ---------------------------------------------------------------- held row
 
@@ -280,8 +311,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     /** A queue mode's hold; it records its mode, so it doesn't carry to another. */
     queue: QueueHold | null;
   }>({ activeKey: null, hold: null, queue: null });
-  const captureQueueHold = (workspace: WorkspaceInfo | undefined): QueueHold | null =>
-    workspace && mode === "ship" ? captureShipHold(workspace, shipInput) : null;
+  const captureQueueHold = (workspace: WorkspaceInfo | undefined): QueueHold | null => {
+    if (!workspace) return null;
+    if (mode === "ship") return captureShipHold(workspace, shipInput);
+    return mode === "cleanup" ? captureCleanupHold(workspace, cleanupInput) : null;
+  };
   if (held.activeKey !== activeKey) {
     const before = activeKey === null ? undefined : seen.current.get(activeKey);
     setHeld({
@@ -315,7 +349,15 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     lastShip.current = result;
     return result;
   }, [mode, shipInput, queueHold, composer?.hold]);
-  const sections = focus?.sections ?? groups ?? ship?.sections ?? NO_SECTIONS;
+  const lastCleanup = useRef<CleanupResult | null>(null);
+  const cleanup = useMemo(() => {
+    const holds = [queueHold];
+    const result = mode === "cleanup" ? cleanupSections(cleanupInput, holds, lastCleanup.current) : null;
+    lastCleanup.current = result;
+    return result;
+  }, [mode, cleanupInput, queueHold]);
+  const sections =
+    focus?.sections ?? groups ?? ship?.sections ?? cleanup?.sections ?? NO_SECTIONS;
   const counts = useMemo(
     () =>
       prefs.folderStatus === "counts" && mode !== "open" && !queueMode
@@ -339,13 +381,23 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [flatOnly, modeTree, terms, agentTitles, prText],
   );
   const extraText = useMemo(
-    () => (mode === "ship" && searching ? shipSearchText(feed.prs) : undefined),
-    [mode, searching, feed.prs],
+    () =>
+      !searching
+        ? undefined
+        : mode === "ship"
+          ? shipSearchText(feed.prs)
+          : mode === "cleanup"
+            ? cleanup?.searchText
+            : undefined,
+    [mode, searching, feed.prs, cleanup?.searchText],
   );
-  const sectionSearch = useMemo(
-    () => searchSections(sections, terms, agentTitles, index, prText, extraText),
-    [sections, terms, agentTitles, index, prText, extraText],
-  );
+  const sectionSearch = useMemo(() => {
+    const result = searchSections(sections, terms, agentTitles, index, prText, extraText);
+    // Archive all takes only the rows a search leaves.
+    return mode === "cleanup" && result.expanded
+      ? { ...result, sections: restrictArchiveAll(result.sections) }
+      : result;
+  }, [mode, sections, terms, agentTitles, index, prText, extraText]);
   // Rows toggled while searching. They belong to one query and never reach the saved state.
   const [overrides, setOverrides] = useState<{
     terms: string;
@@ -409,14 +461,17 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [flatOnly, search.tree, visibleExpanded],
   );
   const lastSectionRows = useRef<TreeRow[]>(NO_ROWS);
+  // Before the git data arrives every Cleanup row would read "git status unknown".
+  const cleanupLoading =
+    mode === "cleanup" && !feedLoaded && feed.health.pr && feed.health.git;
   const sectionRows = useMemo(() => {
     const result =
-      mode === "folders"
+      mode === "folders" || cleanupLoading
         ? NO_ROWS
         : flattenSections(sectionSearch.sections, isOpen, lastSectionRows.current);
     lastSectionRows.current = result;
     return result;
-  }, [mode, sectionSearch.sections, isOpen]);
+  }, [mode, cleanupLoading, sectionSearch.sections, isOpen]);
   const rows = useMemo(() => [...sectionRows, ...treeRows], [sectionRows, treeRows]);
   const nodeRows = useMemo(
     () => rows.filter((row): row is NodeRow => row.kind !== "empty"),
@@ -664,6 +719,62 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     },
     [markBusy, workspaceAction],
   );
+
+  /** Kills a workspace's terminals one by one; listed ones by ref, script ones by id. */
+  const killTerminals = useCallback(
+    async (workspaceKey: string, targets: readonly KillTarget[]) => {
+      const hostId = entities.workspaceRefs.get(workspaceKey)?.hostId;
+      if (hostId === undefined) return;
+      const refs = terminals.data.refs;
+      markBusy(workspaceKey, true);
+      const outcome = await runKills(targets, async (target) => {
+        const ref = target.terminalKey === null ? undefined : refs.get(target.terminalKey);
+        if (ref) await paseo.terminals.ref(ref).kill();
+        else await getPaseoClient(hostId).terminals.ref(target.terminalId).kill();
+      });
+      markBusy(workspaceKey, false);
+      show(killToast(outcome));
+    },
+    [entities.workspaceRefs, terminals.data.refs, markBusy, paseo, show],
+  );
+
+  /**
+   * Archive all: the list is fixed when the dialog opens. On confirm each workspace is
+   * re-checked against Safe to archive on current data and skipped if it no longer passes.
+   */
+  const confirmArchiveAll = (headerKey: string, workspaceKeys: readonly string[]) => {
+    const targets = workspaceKeys.flatMap((key) => {
+      const info = workspaceByKey.get(key);
+      return info ? [{ key, name: titleOf(info) }] : [];
+    });
+    if (targets.length === 0) return;
+    setConfirm({
+      confirmation: archiveAllConfirmation(targets.map((target) => target.name)),
+      key: headerKey,
+      keyboard: false,
+      focusAfter: null,
+      run: () => {
+        void (async () => {
+          markBusy(headerKey, true);
+          const outcome = await runBulkArchive(targets, {
+            stillSafe: (key) => currentCleanupSection(key, cleanupInputRef.current) === "safe",
+            archive: async (key) => {
+              const ref = entities.workspaceRefs.get(key);
+              if (!ref) return { error: "the workspace isn’t available any more" };
+              markBusy(key, true);
+              try {
+                return await paseo.workspaces.ref(ref).archive();
+              } finally {
+                markBusy(key, false);
+              }
+            },
+          });
+          markBusy(headerKey, false);
+          show(bulkArchiveToast(outcome));
+        })();
+      },
+    });
+  };
 
   // ---------------------------------------------------------------- menus
 
@@ -1144,9 +1255,13 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       else setRowExpanded(row.key, !row.expanded);
     },
     action(row: NodeRow, action: QueueAction) {
+      setFocusedKey(row.key);
+      if (action.id === "archiveAll") {
+        confirmArchiveAll(row.key, action.workspaceKeys);
+        return;
+      }
       if (row.kind !== "workspace") return;
       const workspace = row.node;
-      setFocusedKey(row.key);
       switch (action.id) {
         case "openPr":
           openPr(action.url);
@@ -1172,7 +1287,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           });
           return;
         }
-        case "archive":
+        case "archive": {
+          // Cleanup re-checks the row on current data: one that changed since isn't archived.
+          const section =
+            mode === "cleanup" ? currentCleanupSection(workspace.workspaceKey, cleanupInput) : null;
           setConfirm({
             confirmation: action.branchDeleted
               ? branchDeletedConfirmation(workspace.title)
@@ -1180,9 +1298,30 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             key: row.key,
             keyboard: false,
             focusAfter: null,
-            run: () => void archiveWorkspace(workspace.workspaceKey),
+            run: () => {
+              if (
+                section !== null &&
+                currentCleanupSection(workspace.workspaceKey, cleanupInputRef.current) !== section
+              ) {
+                show(archiveSkippedToast(workspace.title));
+                return;
+              }
+              void archiveWorkspace(workspace.workspaceKey);
+            },
           });
           return;
+        }
+        case "kill": {
+          const targets = action.targets;
+          setConfirm({
+            confirmation: killConfirmation(targets.length, workspace.title),
+            key: row.key,
+            keyboard: false,
+            focusAfter: null,
+            run: () => void killTerminals(workspace.workspaceKey, targets),
+          });
+          return;
+        }
       }
     },
     toggle(row: NodeRow) {
@@ -1519,7 +1658,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             : null
         }
         flash={flash === row.key}
-        busy={row.kind === "workspace" && busy.has(row.node.workspaceKey)}
+        busy={busy.has(row.kind === "workspace" ? row.node.workspaceKey : row.key)}
         editor={
           editing ? (
             <InlineName
@@ -1538,24 +1677,41 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     if (composerRow?.key === row.key && !touch)
       renderedRows.push(<View key="composer">{composerElement}</View>);
   };
+  // Cleanup without PR or git data says so above Still running.
+  if (cleanup?.unavailable) {
+    const notice = cleanupNotice(cleanup.unavailable);
+    renderedRows.push(<QueueEmpty key="notice" title={notice.title} body={notice.body} theme={theme} />);
+  }
   for (const row of sectionRows) renderRow(row);
   if (mode === "focus" && sectionRows.length > 0 && treeRows.length > 0)
     renderedRows.push(<Divider key="divider" label="Folders" theme={theme} />);
   if (edit?.kind === "new" && edit.parentId === null && !flatOnly)
     renderedRows.push(newFolderRow(0));
   for (const row of treeRows) renderRow(row);
-  // Until every online host's feed has loaded once, an empty Ship would be a false empty state.
-  if (ship && !ship.unavailable && !feedLoaded)
+  // Until every online host's feed has loaded once, an empty Ship or Cleanup would be a false
+  // empty state.
+  if (((ship && !ship.unavailable) || (cleanup && !cleanup.unavailable)) && !feedLoaded)
     renderedRows.push(<EmptyRow key="loading" depth={0} label="Loading…" theme={theme} />);
   else if (ship && rows.length === 0) {
     const empty = shipEmpty({ unavailable: ship.unavailable, searching });
     renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
+  } else if (cleanup && rows.length === 0) {
+    if (!cleanup.unavailable || searching) {
+      const empty = cleanupEmpty(searching);
+      renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
+    }
   } else if (searching && rows.length === 0)
     renderedRows.push(<EmptyRow key="no-matches" depth={0} label="No matches" theme={theme} />);
   else if (mode === "open" && rows.length === 0)
     renderedRows.push(<EmptyRow key="none-open" depth={0} label="No open workspaces" theme={theme} />);
-  // Counts follow the search; Ship shows none while PR data is missing.
-  const stripText = ship && !ship.unavailable ? shipStrip(sectionSearch.sections) : "";
+  if (cleanup) renderedRows.push(<QueueFooter key="footer" text={CLEANUP_FOOTER} theme={theme} />);
+  // Counts follow the search; Ship and Cleanup show none while the data they sort by is missing.
+  const stripText =
+    ship && !ship.unavailable
+      ? shipStrip(sectionSearch.sections)
+      : cleanup && !cleanup.unavailable && feedLoaded
+        ? cleanupStrip(sectionSearch.sections, cleanup.total)
+        : "";
 
   const menuRow = menu ? rowByKey.get(menu.key) : undefined;
   const menuPr = usePrFrom(prStore, menuRow?.kind === "workspace" ? menuRow.node.workspaceKey : null);
@@ -1889,6 +2045,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       <PrFeedBoundary store={prStore}>
         <PrFeed store={prStore} />
       </PrFeedBoundary>
+      {terminals.feeds}
       <FeedBar
         store={prStore}
         order={queueMode ? QUEUE_BAR_ORDER[mode as keyof typeof QUEUE_BAR_ORDER] : null}
@@ -1993,7 +2150,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                       ? "Open workspaces"
                       : mode === "ship"
                         ? "Pull requests to ship"
-                        : "Folders and projects"
+                        : mode === "cleanup"
+                          ? "Workspaces to clean up"
+                          : "Folders and projects"
                   }
                 >
                   {renderedRows}

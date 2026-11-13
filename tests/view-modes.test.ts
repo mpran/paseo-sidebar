@@ -13,14 +13,15 @@ describe("view modes", () => {
       expect(viewSettings.schema.parse({ mode })).toStrictEqual({ mode });
   });
 
-  it("opens Ship when it is saved", () => {
+  it("opens Ship and Cleanup when saved", () => {
     expect(viewPrefs({ mode: "ship" }).mode).toBe("ship");
+    expect(viewPrefs({ mode: "cleanup" }).mode).toBe("cleanup");
   });
 
   it("opens Folders for a mode this build doesn't know or hasn't built", () => {
     expect(viewSettings.schema.parse({ mode: "kanban" })).toStrictEqual({});
     expect(viewPrefs(viewSettings.schema.parse({ mode: "kanban" })).mode).toBe("folders");
-    for (const mode of ["inbox", "runs", "catchup", "cleanup"] as const)
+    for (const mode of ["inbox", "runs", "catchup"] as const)
       expect(viewPrefs({ mode }).mode).toBe("folders");
   });
 });

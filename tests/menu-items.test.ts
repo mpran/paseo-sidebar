@@ -149,11 +149,24 @@ describe("modeMenu", () => {
       "—",
       "# Queues",
       " Ship",
+      " Cleanup",
     ]);
   });
 
+  it("offers Cleanup with its icon and hint", () => {
+    expect(modeMenu("cleanup").at(-1)).toEqual({
+      type: "choice",
+      label: "Cleanup",
+      hint: "What can be archived, and what still holds work",
+      icon: "Check",
+      checked: true,
+      set: { mode: "cleanup" },
+    });
+    expect(modeLabel("cleanup")).toEqual({ label: "Cleanup", icon: "Archive" });
+  });
+
   it("offers Ship with its icon and hint, and checks it when current", () => {
-    expect(modeMenu("ship").at(-1)).toEqual({
+    expect(modeMenu("ship").at(-2)).toEqual({
       type: "choice",
       label: "Ship",
       hint: "PRs by what stands between them and merge",
@@ -161,13 +174,13 @@ describe("modeMenu", () => {
       checked: true,
       set: { mode: "ship" },
     });
-    expect(modeMenu("folders").at(-1)).toMatchObject({ icon: "GitMerge", checked: false });
+    expect(modeMenu("folders").at(-2)).toMatchObject({ icon: "GitMerge", checked: false });
     expect(modeLabel("ship")).toEqual({ label: "Ship", icon: "GitMerge" });
   });
 
   it("leaves out queues this build hasn't built", () => {
     const labels = summary(modeMenu("folders"));
-    for (const label of ["Inbox", "Runs", "Catch up", "Cleanup"])
+    for (const label of ["Inbox", "Runs", "Catch up"])
       expect(labels).not.toContain(` ${label}`);
   });
 
