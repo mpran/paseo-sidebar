@@ -66,9 +66,10 @@ export function useViewState(layout: Layout, prune: (state: ViewState) => ViewSt
   /**
    * Saves the pending fields, one save at a time. Each attempt merges them into the latest stored
    * document, so a change made before the document loaded, or a retry after another window
-   * saved, keeps the stored fields it didn't change. A refused save (a stale revision while the
-   * previous save's result hasn't rendered yet) retries with the newest revision; if it still
-   * fails, the fields stay pending for the next change or load.
+   * saved, keeps the stored fields it didn't change. A refused save (a stale revision, after
+   * another window saved or while the previous save's result hasn't rendered yet) reloads the
+   * document once and retries with the newest revision; if it still fails, the fields stay
+   * pending for the next change or load.
    */
   const flush = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
@@ -90,6 +91,7 @@ export function useViewState(layout: Layout, prune: (state: ViewState) => ViewSt
           if (pending.current === patch) pending.current = null;
           return;
         }
+        if (attempt === 0) await state.reload().catch(() => {});
       }
     });
   }, []);
@@ -161,7 +163,7 @@ export function useViewState(layout: Layout, prune: (state: ViewState) => ViewSt
 
 /**
  * The device `catchup` document: Catch up's baseline, replaced whole by Mark all seen, a row's
- * Seen and the first run. Writes save with the same 300 ms debounce and retries as `view`. Until
+ * Seen and the first run. Writes save with the same 300 ms debounce, reload and retries as `view`. Until
  * this session writes, the stored baseline decides; after that, the session's. Only a ready
  * document is saved over: an invalid or unreadable one is left as it is. If a save fails, the
  * baseline stays in memory for the session.
@@ -200,6 +202,7 @@ function useCatchupBaseline() {
           if (pending.current === next) pending.current = null;
           return;
         }
+        if (attempt === 0) await state.reload().catch(() => {});
       }
     });
   }, []);
