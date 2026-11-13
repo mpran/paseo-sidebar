@@ -89,7 +89,7 @@ export function primaryAgent(
  */
 export function needsAnswer(indicator: Indicator, agent: AgentDetail | null): boolean {
   if (indicator === "needs_input") return true;
-  return agent !== null && agent.requiresAttention && agent.attentionReason === "permission";
+  return agent?.attentionReason === "permission";
 }
 
 function named(title: string | null): string | null {

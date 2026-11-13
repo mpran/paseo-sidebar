@@ -153,6 +153,10 @@ describe("needsAnswer", () => {
     expect(needsAnswer("failed", agent("a", { requiresAttention: true, attentionReason: "error" }))).toBe(false);
     expect(needsAnswer("done", null)).toBe(false);
   });
+
+  it("is true for a permission wait without requiresAttention, as Paseo buckets it", () => {
+    expect(needsAnswer("done", agent("a", { requiresAttention: false, attentionReason: "permission" }))).toBe(true);
+  });
 });
 
 describe("composer text", () => {
