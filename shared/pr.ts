@@ -160,15 +160,16 @@ function workspaceId(id: string): string {
   return id.trim() || id;
 }
 
-/**
- * The workspace ref key, `JSON.stringify([hostId, id])`, the same key the sidebar refs carry,
- * and the parse. A descriptor without an id is malformed under one shared key per host.
- */
+/** The workspace ref key, `JSON.stringify([hostId, id])`, the same key the sidebar refs carry. */
+export function workspaceKey(serverId: string, id: string): string {
+  return JSON.stringify([serverId, workspaceId(id)]);
+}
+
+/** The ref key and the parse. A descriptor without an id is malformed under one key per host. */
 function entry(serverId: string, descriptor: unknown): { key: string; result: PrParse } {
-  const id =
-    isRecord(descriptor) && typeof descriptor.id === "string" ? workspaceId(descriptor.id) : null;
+  const id = isRecord(descriptor) && typeof descriptor.id === "string" ? descriptor.id : null;
   return {
-    key: JSON.stringify([serverId, id]),
+    key: id === null ? JSON.stringify([serverId, null]) : workspaceKey(serverId, id),
     result: id === null ? { kind: "malformed", reason: "workspace has no id" } : parsePr(descriptor),
   };
 }
@@ -202,21 +203,53 @@ export function snapshotHost(
   return draft;
 }
 
-/** One added or changed workspace. Returns `host` itself when nothing it shows changed. */
-export function upsertHost(host: HostPrs, serverId: string, descriptor: unknown): HostPrs {
-  const { key, result } = entry(serverId, descriptor);
+function unchanged(host: HostPrs, key: string, result: PrParse): boolean {
   const old = host.prs.get(key);
   const wasMalformed = host.malformed.has(key);
-  if (result.kind === "ok" && old && !wasMalformed && samePr(old, result.pr)) return host;
-  if (result.kind === "none" && !old && !wasMalformed) return host;
-  if (result.kind === "malformed" && wasMalformed) return host;
-  const draft: Draft = { prs: new Map(host.prs), malformed: new Set(host.malformed) };
-  put(draft, key, result, host);
-  return draft;
+  if (result.kind === "ok") return old !== undefined && !wasMalformed && samePr(old, result.pr);
+  if (result.kind === "none") return old === undefined && !wasMalformed;
+  return wasMalformed;
+}
+
+/** One added or changed workspace. Returns `host` itself when nothing it shows changed. */
+export function upsertHost(host: HostPrs, serverId: string, descriptor: unknown): HostPrs {
+  return upsertPage(host, serverId, [descriptor]).host;
+}
+
+/**
+ * A page of a full list applied over `host`, leaving the keys in `skip` alone. Returns the keys
+ * the page lists, and `host` itself when nothing it shows changed.
+ */
+export function upsertPage(
+  host: HostPrs,
+  serverId: string,
+  descriptors: readonly unknown[],
+  skip: ReadonlySet<string> = new Set(),
+): { host: HostPrs; keys: string[] } {
+  let draft: Draft | null = null;
+  const keys: string[] = [];
+  for (const descriptor of descriptors) {
+    const { key, result } = entry(serverId, descriptor);
+    keys.push(key);
+    if (skip.has(key) || unchanged(draft ?? host, key, result)) continue;
+    draft ??= { prs: new Map(host.prs), malformed: new Set(host.malformed) };
+    put(draft, key, result, host);
+  }
+  return { host: draft ?? host, keys };
+}
+
+/** Drops every workspace whose key isn't in `keep`. Returns `host` itself when none is dropped. */
+export function pruneHost(host: HostPrs, keep: ReadonlySet<string>): HostPrs {
+  const gone = (key: string) => !keep.has(key);
+  if (![...host.prs.keys()].some(gone) && ![...host.malformed].some(gone)) return host;
+  return {
+    prs: new Map([...host.prs].filter(([key]) => keep.has(key))),
+    malformed: new Set([...host.malformed].filter((key) => keep.has(key))),
+  };
 }
 
 export function removeFromHost(host: HostPrs, serverId: string, id: string): HostPrs {
-  const key = JSON.stringify([serverId, workspaceId(id)]);
+  const key = workspaceKey(serverId, id);
   if (!host.prs.has(key) && !host.malformed.has(key)) return host;
   const prs = new Map(host.prs);
   const malformed = new Set(host.malformed);

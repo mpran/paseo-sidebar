@@ -8,16 +8,8 @@ import {
   useEffect,
   useSyncExternalStore,
 } from "react";
-import {
-  type FeedErrorKind,
-  type PrFeedStore,
-  type PrInfo,
-  applyUpdate,
-  retryDelay,
-  snapshotHost,
-  updateWorkspaceId,
-  upsertHost,
-} from "../shared/pr";
+import type { FeedErrorKind, PrFeedStore, PrInfo } from "../shared/pr";
+import { createHostFeedController } from "../shared/pr-feed";
 
 // PR and CI status come from the raw workspace descriptors of each online host, outside the
 // sidebar-view contract. Nothing here may break the view: every callback is guarded, and a
@@ -55,149 +47,21 @@ export function usePrSearchText(
 
 // ------------------------------------------------------------------ subscriptions
 
-const PAGE = 200;
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/** The host went away under us; its status update unmounts the feed. Not a feed failure. */
-function hostGone(error: unknown): boolean {
-  return /Paseo host is disconnected|Unknown Paseo host/.test(errorText(error));
-}
-
-/** An older daemon refuses `includeBackground`; list without it. */
-function backgroundRefused(error: unknown): boolean {
-  return /background workspaces/i.test(errorText(error));
-}
-
-/**
- * One online host: a subscribed workspace list, every further page, then the subscription's
- * updates. A failure releases everything and retries with backoff; recovery clears the error.
- */
+/** One online host's feed; the state machine lives in shared/pr-feed. */
 function HostFeed({ serverId, store }: { serverId: string; store: PrFeedStore }): null {
   useEffect(() => {
-    let disposed = false;
-    let attempt = 0;
-    let background = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let subscription: { release(): Promise<void> } | null = null;
-    let unobserve: (() => void) | null = null;
-    /** Bumped by each snapshot, so pages of an older one are dropped. */
-    let generation = 0;
-    /** Workspaces an update changed since the snapshot; older page data mustn't overwrite them. */
-    let touched = new Set<string>();
-
-    const stop = () => {
-      unobserve?.();
-      unobserve = null;
-      const current = subscription;
-      subscription = null;
-      generation += 1;
-      void current?.release().catch(() => {});
-    };
-    const schedule = (ms: number) => {
-      if (disposed) return;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = null;
-        void start();
-      }, ms);
-    };
-    const fail = (error: unknown) => {
-      if (disposed) return;
-      stop();
-      if (background && backgroundRefused(error)) {
-        background = false;
-        schedule(0);
-        return;
-      }
-      if (!hostGone(error)) store.setFailing(serverId, true);
-      schedule(retryDelay(attempt));
-      attempt += 1;
-    };
-    const guard = (run: () => void) => {
-      try {
-        run();
-      } catch (error) {
-        fail(error);
-      }
-    };
-    const query = () => (background ? { includeBackground: true } : {});
-
-    async function loadPages(
-      api: ReturnType<typeof getPaseoClient>,
-      cursor: string | null,
-      current: number,
-    ): Promise<void> {
-      let next = cursor;
-      while (next) {
-        const page = await api.workspaces.list({ ...query(), page: { limit: PAGE, cursor: next } });
-        if (disposed || current !== generation) return;
-        let host = store.host(serverId);
-        for (const descriptor of page.entries)
-          if (!touched.has(descriptor.id)) host = upsertHost(host, serverId, descriptor);
-        store.setHost(serverId, host);
-        next = page.pageInfo.hasMore ? page.pageInfo.nextCursor : null;
-      }
-    }
-
-    async function start(): Promise<void> {
-      if (disposed) return;
-      try {
-        const api = getPaseoClient(serverId);
-        const result = await api.workspaces.list({
-          ...query(),
-          page: { limit: PAGE },
-          subscribe: {},
-        });
-        if (disposed) {
-          void result.subscription.release().catch(() => {});
-          return;
-        }
-        subscription = result.subscription;
-        // Observing the subscription itself replays updates since its snapshot and delivers a
-        // fresh snapshot after a reconnect, which the workspaces.subscribe listener doesn't.
-        unobserve = result.subscription.subscribe({
-          snapshot: (snapshot) =>
-            guard(() => {
-              generation += 1;
-              const current = generation;
-              touched = new Set();
-              store.setHost(serverId, snapshotHost(serverId, snapshot.entries, store.host(serverId)));
-              const cursor = snapshot.pageInfo.hasMore ? snapshot.pageInfo.nextCursor : null;
-              loadPages(api, cursor, current).then(
-                () => {
-                  if (disposed || current !== generation) return;
-                  attempt = 0;
-                  store.setFailing(serverId, false);
-                },
-                (error) => {
-                  if (current === generation) fail(error);
-                },
-              );
-            }),
-          update: (message) =>
-            guard(() => {
-              if (message.type !== "workspace_update") return;
-              const id = updateWorkspaceId(message.payload);
-              if (id !== null) touched.add(id);
-              store.setHost(serverId, applyUpdate(store.host(serverId), serverId, message.payload));
-            }),
-          error: fail,
-        });
-      } catch (error) {
-        fail(error);
-      }
-    }
-
-    void start();
-    return () => {
-      disposed = true;
-      if (timer) clearTimeout(timer);
-      stop();
-      store.dropHost(serverId);
-    };
+    // getPaseoClient on every call, so a retry after a connection change uses the new one.
+    const feed = createHostFeedController({
+      serverId,
+      store,
+      subscribe: async (query) =>
+        (await getPaseoClient(serverId).workspaces.list({ ...query, subscribe: {} })).subscription,
+      list: (query) => getPaseoClient(serverId).workspaces.list(query),
+      setTimeout: (run, ms) => setTimeout(run, ms),
+      clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+    });
+    feed.start();
+    return () => feed.dispose();
   }, [serverId, store]);
   return null;
 }
