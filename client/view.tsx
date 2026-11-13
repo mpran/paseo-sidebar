@@ -40,7 +40,15 @@ import {
   type WorkspaceFeedError,
   createPrFeedStore,
 } from "../shared/pr";
-import { composerTitle, needsAnswer, sentMessage } from "../shared/prompts";
+import {
+  type ComposerDraft,
+  type SendAttempt,
+  composerTitle,
+  draftFor,
+  needsAnswer,
+  nextAttempt,
+  sentMessage,
+} from "../shared/prompts";
 import type { QueueAction, QueueHold } from "../shared/queues";
 import { searchTerms, searchTree, withOverrides } from "../shared/search";
 import {
@@ -133,10 +141,21 @@ type Edit =
 
 /** The open prompt composer: one at a time, below its row. */
 interface ComposerState {
+  /** This opening; a send's message id and its result belong to it. */
+  id: string;
   rowKey: string;
   workspaceKey: string;
   agentKey: string;
+  /** The action that opened it, e.g. "Fix". */
+  purpose: string;
+  /** The starting text: the template, or the draft it had when its row went away. */
   prompt: string;
+  /** Keeps the row in its section and place while the composer is open. */
+  hold: QueueHold | null;
+}
+
+function newId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 interface PendingConfirm {
@@ -237,6 +256,12 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   // ---------------------------------------------------------------- held row
 
+  const [composer, setComposer] = useState<ComposerState | null>(null);
+  /** The text of a composer whose row went away, until it reopens or another one opens. */
+  const draft = useRef<ComposerDraft | null>(null);
+  /** The composer whose send is in flight; it can't be cancelled meanwhile. */
+  const sending = useRef<string | null>(null);
+
   const activeKey = active.workspace?.key ?? null;
   // The workspaces as the last committed render saw them: ahead of the read an open triggers.
   const seen = useRef<ReadonlyMap<string, WorkspaceInfo>>(workspaceByKey);
@@ -279,10 +304,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   // The last result, so unchanged rows keep their node and their Row doesn't re-render.
   const lastShip = useRef<ShipResult | null>(null);
   const ship = useMemo(() => {
-    const result = mode === "ship" ? shipSections(shipInput, queueHold, lastShip.current) : null;
+    const holds = [queueHold, composer?.hold ?? null];
+    const result = mode === "ship" ? shipSections(shipInput, holds, lastShip.current) : null;
     lastShip.current = result;
     return result;
-  }, [mode, shipInput, queueHold]);
+  }, [mode, shipInput, queueHold, composer?.hold]);
   const sections = focus?.sections ?? groups ?? ship?.sections ?? NO_SECTIONS;
   const counts = useMemo(
     () =>
@@ -418,7 +444,6 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
-  const [composer, setComposer] = useState<ComposerState | null>(null);
   /** Workspaces whose row action is running: spinner, buttons disabled. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   /** The view switcher or Display menu. */
@@ -622,6 +647,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const archiveWorkspace = useCallback(
     async (workspaceKey: string) => {
       setComposer((current) => (current?.workspaceKey === workspaceKey ? null : current));
+      if (draft.current?.workspaceKey === workspaceKey) draft.current = null;
       markBusy(workspaceKey, true);
       await workspaceAction(workspaceKey, "Couldn't archive", async (handle) => {
         // archive() reports a refusal in `error` instead of throwing.
@@ -737,6 +763,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       setPicker(null);
       setEdit(null);
       setComposer(null);
+      draft.current = null;
       setFocusedKey(null);
       setPrefs({ mode: next });
     },
@@ -1124,19 +1151,23 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         case "answer":
           openWorkspace(workspace.workspaceKey);
           return;
-        case "prompt":
+        case "prompt": {
           setMenu(null);
+          const restored = draftFor(draft.current, workspace.workspaceKey, action.label);
+          draft.current = null;
+          const info = workspaceByKey.get(workspace.workspaceKey);
           setComposer({
+            id: newId(),
             rowKey: row.key,
             workspaceKey: workspace.workspaceKey,
             agentKey: action.agentKey,
-            prompt: action.prompt,
+            purpose: action.label,
+            prompt: restored ?? action.prompt,
+            hold: captureQueueHold(info),
           });
           return;
+        }
         case "archive":
-          setComposer((current) =>
-            current?.workspaceKey === workspace.workspaceKey ? null : current,
-          );
           setConfirm({
             confirmation: archiveConfirmation(workspace.title, action.reasons),
             key: row.key,
@@ -1336,7 +1367,15 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     ? (composerWorkspace.title ?? composerWorkspace.name)
     : "the workspace";
 
-  /** Sends the composer's text; a running agent gets it in its current turn. Throws on failure. */
+  const composerRef = useRef(composer);
+  composerRef.current = composer;
+  /** The last send of the current composer, so a retry of the same text reuses its message id. */
+  const attempt = useRef<{ composerId: string; attempt: SendAttempt } | null>(null);
+
+  /**
+   * Sends the composer's text; a running agent gets it in its current turn. Throws on failure
+   * while the composer is open; once it's gone (mode switch), the result shows as a toast.
+   */
   const sendComposer = async (current: ComposerState, text: string) => {
     const details = agentDetailsRef.current;
     const ref = details.refs.get(current.agentKey);
@@ -1347,8 +1386,24 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     if (workspace && needsAnswer(workspace.indicator, agent ?? null))
       throw new Error("the agent is waiting on a request. Open the workspace to answer it.");
     const running = agent?.status === "running";
-    await paseo.agents.ref(ref).send(text, running ? { activeTurnBehavior: "steer" } : undefined);
-    setComposer((open) => (open === current ? null : open));
+    const last = attempt.current?.composerId === current.id ? attempt.current.attempt : null;
+    const next = nextAttempt(last, text, running, newId);
+    attempt.current = { composerId: current.id, attempt: next };
+    sending.current = current.id;
+    try {
+      await paseo.agents.ref(ref).send(text, {
+        messageId: next.messageId,
+        ...(running ? { activeTurnBehavior: "steer" as const } : {}),
+      });
+    } catch (error) {
+      if (composerRef.current?.id === current.id) throw error;
+      show({ message: `Couldn’t send: ${message(error)}`, error: true });
+      return;
+    } finally {
+      if (sending.current === current.id) sending.current = null;
+    }
+    setComposer((open) => (open?.id === current.id ? null : open));
+    if (draft.current?.workspaceKey === current.workspaceKey) draft.current = null;
     show({ message: sentMessage(agent?.title ?? null, composerName) });
   };
 
@@ -1359,21 +1414,26 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     : undefined;
   const composerGone =
     composer !== null && (touch ? !workspaceByKey.has(composer.workspaceKey) : !composerRow);
+  // Its text stays in `draft`, so reopening it from the row restores it.
   useEffect(() => {
     if (composerGone) setComposer(null);
   }, [composerGone]);
 
   const composerElement = composer ? (
     <Composer
-      key={`${composer.rowKey}\n${composer.agentKey}`}
+      key={composer.id}
       title={composerTitle(composerAgent?.title ?? null, composerName)}
       initial={composer.prompt}
       running={composerAgent?.status === "running"}
       theme={theme}
       touch={touch}
+      onChange={(text) => {
+        draft.current = { workspaceKey: composer.workspaceKey, purpose: composer.purpose, text };
+      }}
       onSend={(text) => sendComposer(composer, text)}
       onCancel={() => {
         setComposer(null);
+        draft.current = null;
         if (composerRow) focusSoon(composerRow.key);
       }}
     />
@@ -1980,7 +2040,12 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       {composer && touch ? (
         <Sheet
           title={composerTitle(composerAgent?.title ?? null, composerName)}
-          onClose={() => setComposer(null)}
+          onClose={() => {
+            // Like Cancel, closing the sheet waits for a send in flight.
+            if (sending.current === composer.id) return;
+            setComposer(null);
+            draft.current = null;
+          }}
         >
           {composerElement}
         </Sheet>

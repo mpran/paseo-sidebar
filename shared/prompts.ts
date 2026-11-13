@@ -39,6 +39,47 @@ export function fixPrompt(pr: PrInfo): string | null {
   return parts.length === 0 ? null : `PR #${pr.number}: ${parts.join("; ")}. Push when green.`;
 }
 
+/** The text of a composer that closed because its row went away (collapsed, filtered out). */
+export interface ComposerDraft {
+  workspaceKey: string;
+  /** The action that opened it, e.g. "Fix". */
+  purpose: string;
+  text: string;
+}
+
+/** The draft to restore when a composer reopens for the same workspace and purpose. */
+export function draftFor(
+  saved: ComposerDraft | null,
+  workspaceKey: string,
+  purpose: string,
+): string | null {
+  return saved !== null && saved.workspaceKey === workspaceKey && saved.purpose === purpose
+    ? saved.text
+    : null;
+}
+
+/** One send from a composer, by the request the daemon fingerprints with its message id. */
+export interface SendAttempt {
+  messageId: string;
+  text: string;
+  steer: boolean;
+}
+
+/**
+ * The attempt for a send. Sending the same request again keeps the message id, so a retry after
+ * a lost reply isn't delivered twice; a changed text or turn behaviour is a new message, which
+ * the daemon would refuse under the old id.
+ */
+export function nextAttempt(
+  last: SendAttempt | null,
+  text: string,
+  steer: boolean,
+  newId: () => string,
+): SendAttempt {
+  if (last !== null && last.text === text && last.steer === steer) return last;
+  return { messageId: newId(), text, steer };
+}
+
 export type PromptPurpose = "retry" | "prompt";
 
 function latestFirst(left: number | null, right: number | null): number {

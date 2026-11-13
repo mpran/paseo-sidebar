@@ -237,7 +237,7 @@ describe("shipSections", () => {
         },
         gits: { nopr: git(true, 0) },
       }),
-      null,
+      [],
     );
     expect(unavailable).toBe(false);
     expect(ids(sections)).toEqual([
@@ -256,7 +256,7 @@ describe("shipSections", () => {
       ["In flight", "CircleDashed", "running"],
       ["Landed", "Archive", null],
     ]);
-    expect(shipSections(shipInput([ws("plain", "brain")]), null).sections).toEqual([]);
+    expect(shipSections(shipInput([ws("plain", "brain")]), []).sections).toEqual([]);
   });
 
   it("sorts rows oldest last activity first, then title, then key", () => {
@@ -267,7 +267,7 @@ describe("shipSections", () => {
       ws("b1", "brain", { title: "B", ...at(1) }),
     ];
     const prs = Object.fromEntries(workspaces.map((workspace) => [workspace.name, pr()]));
-    const { sections } = shipSections(shipInput(workspaces, { prs }), null);
+    const { sections } = shipSections(shipInput(workspaces, { prs }), []);
     expect(find(sections, "review")?.children.map((node) => node.workspaceKey)).toEqual([
       key("a"),
       key("b1"),
@@ -279,7 +279,7 @@ describe("shipSections", () => {
   it("leaves archiving workspaces out", () => {
     const { sections } = shipSections(
       shipInput([ws("a", "brain", { archiving: true })], { prs: { a: pr() } }),
-      null,
+      [],
     );
     expect(sections).toEqual([]);
   });
@@ -287,7 +287,7 @@ describe("shipSections", () => {
   it("reports the PR family in error as unavailable, with no sections", () => {
     const result = shipSections(
       shipInput([ws("a", "brain")], { gits: { a: git(true, 0) } }, { health: { pr: false, git: true } }),
-      null,
+      [],
     );
     expect(result).toMatchObject({ unavailable: true, sections: [] });
   });
@@ -300,7 +300,7 @@ describe("shipSections", () => {
         { prs: { b: pr({ state: "merged" }) }, gits: { a: git(true, 0), b: git(true, 0) } },
         { health: { pr: true, git: false } },
       ),
-      null,
+      [],
     );
     expect(ids(sections)).toEqual(["section:ship:landed"]);
     expect(row(sections, "landed").action).toBeNull();
@@ -321,11 +321,11 @@ describe("shipSections", () => {
     const after = workspaces.map((workspace) =>
       workspace.key === key("b") ? { ...workspace, indicator: "running" as const, ...at(9) } : workspace,
     );
-    const { sections } = shipSections(shipInput(after, { prs }), hold);
+    const { sections } = shipSections(shipInput(after, { prs }), [hold]);
     expect(titles(find(sections, "review"))).toEqual(["A", "B", "C"]);
     expect(find(sections, "flight")).toBeUndefined();
     expect(find(sections, "review")?.children[1]?.indicator).toBe("running");
-    const released = shipSections(shipInput(after, { prs }), null).sections;
+    const released = shipSections(shipInput(after, { prs }), []).sections;
     expect(titles(find(released, "flight"))).toEqual(["B"]);
   });
 
@@ -336,7 +336,7 @@ describe("shipSections", () => {
     const hold = captureShipHold(workspaces[0]!, blocked);
     expect(hold?.section).toBe("blocked");
     const green = shipInput(workspaces, { prs: { a: pr({ ci: ci("passed", 1) }) } }, { agents });
-    const { sections } = shipSections(green, hold);
+    const { sections } = shipSections(green, [hold]);
     expect(titles(find(sections, "blocked"))).toEqual(["A"]);
     const queue = row(sections, "blocked");
     expect(queue.action).toEqual({ id: "review", label: "Review", icon: null, kind: "primary" });
@@ -348,7 +348,7 @@ describe("shipSections", () => {
     const agents = [agent("a1", "a")];
     const blocked = shipInput(workspaces, { prs: { a: pr({ review: "changes_requested" }) } }, { agents });
     const hold = captureShipHold(workspaces[0]!, blocked);
-    const gone = shipSections(shipInput(workspaces, {}, { agents }), hold).sections;
+    const gone = shipSections(shipInput(workspaces, {}, { agents }), [hold]).sections;
     expect(row(gone, "blocked").action).toBeNull();
   });
 
@@ -359,20 +359,55 @@ describe("shipSections", () => {
     const hold = captureShipHold(workspaces[0]!, unpushedWork);
     expect(hold?.section).toBe("nopr");
     const opened = shipInput(workspaces, { prs: { a: pr() }, gits: { a: clean } }, { agents });
-    const { sections } = shipSections(opened, hold);
+    const { sections } = shipSections(opened, [hold]);
     expect(titles(find(sections, "nopr"))).toEqual(["A"]);
     expect(row(sections, "nopr").action).toEqual({ id: "review", label: "Review", icon: null, kind: "primary" });
-    const pushed = shipSections(shipInput(workspaces, { gits: { a: clean } }, { agents }), hold).sections;
+    const pushed = shipSections(shipInput(workspaces, { gits: { a: clean } }, { agents }), [hold]).sections;
     expect(row(pushed, "nopr").action).toBeNull();
+  });
+
+  it("holds an open composer's workspace next to the opened one, each in its section and place", () => {
+    const workspaces = [
+      ws("a", "brain", { title: "A", ...at(1) }),
+      ws("b", "brain", { title: "B", ...at(2) }),
+      ws("c", "brain", { title: "C", ...at(3) }),
+    ];
+    const agents = [agent("a1", "a"), agent("c1", "c")];
+    const prs = { a: pr({ review: "changes_requested" }), b: pr(), c: pr({ review: "changes_requested" }) };
+    const before = shipInput(workspaces, { prs }, { agents });
+    const opened = captureShipHold(workspaces[1]!, before);
+    const composing = captureShipHold(workspaces[2]!, before);
+    expect(composing?.section).toBe("blocked");
+    // C's agent starts on the fix and B gets approved: both would move.
+    const after = shipInput(
+      workspaces.map((workspace) =>
+        workspace.key === key("c") ? { ...workspace, indicator: "running" as const, ...at(9) } : workspace,
+      ),
+      { prs: { ...prs, b: pr({ review: "approved" }) } },
+      { agents },
+    );
+    const { sections } = shipSections(after, [opened, composing]);
+    expect(titles(find(sections, "blocked"))).toEqual(["A", "C"]);
+    expect(titles(find(sections, "review"))).toEqual(["B"]);
+    expect(find(sections, "flight")).toBeUndefined();
+    expect(find(sections, "merge")).toBeUndefined();
+  });
+
+  it("lets the first hold win when two hold the same workspace", () => {
+    const workspaces = [ws("a", "brain", { title: "A" })];
+    const first = { workspaceKey: key("a"), mode: "ship" as const, section: "review", activity: 0 };
+    const second = { workspaceKey: key("a"), mode: "ship" as const, section: "blocked", activity: 0 };
+    const { sections } = shipSections(shipInput(workspaces, { prs: { a: pr() } }), [first, second, null]);
+    expect(ids(sections)).toEqual(["section:ship:review"]);
   });
 
   it("ignores a hold from another mode or for a workspace that's gone", () => {
     const workspaces = [ws("a", "brain", { title: "A" })];
     const prs = { a: pr({ review: "approved" }) };
     const other = { workspaceKey: key("a"), mode: "cleanup" as const, section: "review", activity: 0 };
-    expect(titles(find(shipSections(shipInput(workspaces, { prs }), other).sections, "merge"))).toEqual(["A"]);
+    expect(titles(find(shipSections(shipInput(workspaces, { prs }), [other]).sections, "merge"))).toEqual(["A"]);
     const gone = { workspaceKey: key("x"), mode: "ship" as const, section: "review", activity: 0 };
-    expect(find(shipSections(shipInput(workspaces, { prs }), gone).sections, "review")).toBeUndefined();
+    expect(find(shipSections(shipInput(workspaces, { prs }), [gone]).sections, "review")).toBeUndefined();
   });
 
   it("captures no hold for an unlisted workspace", () => {
@@ -382,7 +417,7 @@ describe("shipSections", () => {
   it("gives each row the project context and last activity", () => {
     const { sections } = shipSections(
       shipInput([ws("a", "docksnap", { ...at(2) })], { prs: { a: pr() } }),
-      null,
+      [],
     );
     expect(find(sections, "review")?.children[0]?.detail).toMatchObject({
       context: "Fivetro › WarehouseNow › docksnap",
@@ -405,7 +440,7 @@ describe("Ship rows", () => {
         { prs: info ? { [workspace.name]: info } : {}, gits: { [workspace.name]: options.git ?? clean } },
         { agents: options.agents, health: options.health },
       ),
-      null,
+      [],
     );
     const node = sections[0]?.children[0];
     if (!node?.queue) throw new Error("no row");
@@ -540,7 +575,7 @@ describe("Landed holds work", () => {
     const workspace = ws("w", "docksnap");
     const { sections } = shipSections(
       shipInput([workspace], { prs: { w: pr({ state: "merged" }) }, gits: { w: gitInfo } }),
-      null,
+      [],
     );
     const queue = row(sections, "landed");
     return queue.action?.id === "archive" ? queue.action.reasons : null;
@@ -569,7 +604,7 @@ describe("shipStrip and search", () => {
     const workspaces = [ws("a", "brain"), ws("b", "brain"), ws("c", "brain", { indicator: "running" })];
     const { sections } = shipSections(
       shipInput(workspaces, { prs: { a: pr({ review: "approved" }), b: pr({ review: "approved" }), c: pr() } }),
-      null,
+      [],
     );
     expect(shipStrip(sections)).toBe("2 to merge · 0 to review · 0 blocked · 1 in flight");
     expect(shipStrip([])).toBe("0 to merge · 0 to review · 0 blocked · 0 in flight");
@@ -589,12 +624,12 @@ describe("Ship node identity", () => {
         { prs: { a: pr(), b: pr(), c: pr({ review: "approved" }) } },
         { agents: [agent("a1", "a")] },
       );
-    const first = shipSections(build("B"), null);
+    const first = shipSections(build("B"), []);
     // Rebuilt inputs with equal values, as a feed tick or an unrelated workspace change gives.
-    const same = shipSections(build("B"), null, first);
+    const same = shipSections(build("B"), [], first);
     expect(same.sections[0]).toBe(first.sections[0]);
     expect(same.sections[1]).toBe(first.sections[1]);
-    const renamed = shipSections(build("B2"), null, first);
+    const renamed = shipSections(build("B2"), [], first);
     const review = find(renamed.sections, "review");
     const before = find(first.sections, "review");
     expect(review).not.toBe(before);
@@ -608,11 +643,11 @@ describe("Ship node identity", () => {
     const workspaces = [ws("a", "brain", { title: "A" })];
     const blocked = (failing: string[], agents: AgentDetail[]) =>
       shipInput(workspaces, { prs: { a: pr({ ci: ci("failed", 0, 1), failing }) } }, { agents });
-    const first = shipSections(blocked(["lint"], [agent("a1", "a")]), null);
+    const first = shipSections(blocked(["lint"], [agent("a1", "a")]), []);
     const node = (result: ReturnType<typeof shipSections>) => find(result.sections, "blocked")?.children[0];
-    expect(node(shipSections(blocked(["lint"], [agent("a1", "a")]), null, first))).toBe(node(first));
-    expect(node(shipSections(blocked(["test"], [agent("a1", "a")]), null, first))).not.toBe(node(first));
-    expect(node(shipSections(blocked(["lint"], [agent("a2", "a")]), null, first))).not.toBe(node(first));
+    expect(node(shipSections(blocked(["lint"], [agent("a1", "a")]), [], first))).toBe(node(first));
+    expect(node(shipSections(blocked(["test"], [agent("a1", "a")]), [], first))).not.toBe(node(first));
+    expect(node(shipSections(blocked(["lint"], [agent("a2", "a")]), [], first))).not.toBe(node(first));
   });
 });
 
@@ -624,7 +659,7 @@ describe("Ship search end to end", () => {
       b: pr({ ci: ci("failed", 1, 1), failing: ["lint"] }),
     };
     const data = shipInput(workspaces, { prs });
-    const { sections } = shipSections(data, null);
+    const { sections } = shipSections(data, []);
     const search = (query: string) =>
       searchSections(sections, query.split(" "), new Map(), data.index, new Map(), shipSearchText(data.prs));
     const found = search("checkout");

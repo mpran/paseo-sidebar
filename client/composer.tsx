@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { TextInput } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Platform, Text, View } from "react-native";
 import { ActionButton } from "./queues";
 import { blockContextMenuProps } from "./web";
@@ -14,8 +14,9 @@ interface KeyEvent {
 
 /**
  * The editable prompt a queue action opens. Nothing is sent until the user presses Send or
- * Cmd/Ctrl+Enter; Enter inserts a newline, Esc cancels. A failed send keeps the text and shows
- * the error. Inline below the row on desktop, inside a sheet on touch (the caller wraps it).
+ * Cmd/Ctrl+Enter; Enter inserts a newline, Esc cancels. While a send is in flight Cancel and Esc
+ * do nothing. A failed send keeps the text and shows the error. Inline below the row on desktop,
+ * inside a sheet on touch (the caller wraps it).
  */
 export function Composer({
   title,
@@ -23,6 +24,7 @@ export function Composer({
   running,
   theme,
   touch,
+  onChange,
   onSend,
   onCancel,
 }: {
@@ -33,12 +35,16 @@ export function Composer({
   running: boolean;
   theme: PluginTheme;
   touch: boolean;
+  /** The text after each edit, so the caller can keep it if the composer goes away. */
+  onChange(text: string): void;
   /** Rejects with the send error. */
   onSend(text: string): Promise<void>;
   onCancel(): void;
 }) {
   const [value, setValue] = useState(initial);
   const [sending, setSending] = useState(false);
+  // State updates land after the next render; a second press before then must not send again.
+  const inFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
   // The cursor starts at the end; after that the field owns its selection.
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>({
@@ -49,23 +55,31 @@ export function Composer({
   const empty = value.trim() === "";
 
   const send = () => {
-    if (empty || sending) return;
+    if (empty || inFlight.current) return;
+    inFlight.current = true;
     setSending(true);
     setError(null);
     onSend(value).then(
-      () => setSending(false),
+      () => {
+        inFlight.current = false;
+        setSending(false);
+      },
       (failure: unknown) => {
+        inFlight.current = false;
         setSending(false);
         setError(failure instanceof Error ? failure.message : String(failure));
       },
     );
+  };
+  const cancel = () => {
+    if (!inFlight.current) onCancel();
   };
 
   const onKeyPress = (event: KeyEvent) => {
     const { key, metaKey, ctrlKey } = event.nativeEvent;
     if (key === "Escape") {
       event.preventDefault();
-      onCancel();
+      cancel();
     } else if (key === "Enter" && (metaKey || ctrlKey)) {
       event.preventDefault();
       send();
@@ -99,6 +113,7 @@ export function Composer({
           onChangeText={(text) => {
             setValue(text);
             setError(null);
+            onChange(text);
           }}
           selection={selection}
           onSelectionChange={() => setSelection(undefined)}
@@ -141,7 +156,8 @@ export function Composer({
           kind="ghost"
           theme={theme}
           touch={touch}
-          onPress={onCancel}
+          disabled={sending}
+          onPress={cancel}
         />
         <ActionButton
           label="Send"

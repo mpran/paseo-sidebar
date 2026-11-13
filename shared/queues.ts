@@ -50,14 +50,30 @@ export interface QueueRow {
 }
 
 /**
- * The workspace the user opened in a queue, as it was then: it keeps that section and position
- * until another workspace opens. The mode is part of the hold, so it doesn't carry over.
+ * A workspace in a queue as it was when the user opened it, or opened a composer on it: it keeps
+ * that section and position until another workspace opens, or the composer closes. The mode is
+ * part of the hold, so it doesn't carry over.
  */
 export interface QueueHold {
   workspaceKey: string;
   mode: QueueMode;
   section: string;
   activity: number | null;
+}
+
+/**
+ * The holds for `mode` by workspace. Holds come from the opened workspace and the open composer;
+ * when both hold one workspace, the first listed wins.
+ */
+export function holdsByWorkspace(
+  holds: readonly (QueueHold | null)[],
+  mode: QueueMode,
+): ReadonlyMap<string, QueueHold> {
+  const result = new Map<string, QueueHold>();
+  for (const hold of holds)
+    if (hold !== null && hold.mode === mode && !result.has(hold.workspaceKey))
+      result.set(hold.workspaceKey, hold);
+  return result;
 }
 
 export const SEPARATOR: LinePart = { kind: "separator" };

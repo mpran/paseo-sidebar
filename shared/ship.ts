@@ -17,6 +17,7 @@ import {
   type QueueRow,
   SEPARATOR,
   gates,
+  holdsByWorkspace,
   lineText,
   sizeGate,
   text,
@@ -255,31 +256,32 @@ export interface ShipResult {
 
 /**
  * Ship's sections, empty ones left out. While the git family is in error No PR yet is hidden and
- * Landed shows no warning or Archive. The held workspace keeps its section and sort value.
+ * Landed shows no warning or Archive. Each held workspace (the opened one, the one with an open
+ * composer) keeps its section and sort value.
  * Nodes and sections equal to ones in `previous` keep that identity, so unchanged rows don't
  * re-render.
  */
 export function shipSections(
   input: ShipInput,
-  hold: QueueHold | null,
+  holds: readonly (QueueHold | null)[],
   previous: ShipResult | null = null,
 ): ShipResult {
   if (!input.health.pr) return { sections: [], unavailable: true };
   const workspaces = activeWorkspaces(input);
   const byKey = new Map(workspaces.map((workspace) => [workspace.key, workspace]));
-  const held = hold?.mode === "ship" ? hold : null;
+  const held = holdsByWorkspace(holds, "ship");
   const context: Context = { input, agentsOf: agentsByWorkspace(input.agents) };
   const buckets = new Map<
     ShipSectionId,
     { workspace: WorkspaceInfo; activity: number | null; current: ShipSectionId | null }[]
   >();
   for (const workspace of workspaces) {
-    const isHeld = held?.workspaceKey === workspace.key;
+    const hold = held.get(workspace.key);
     const current = bucketOf(input, workspace);
-    const id = isHeld ? (held.section as ShipSectionId) : current;
+    const id = hold ? (hold.section as ShipSectionId) : current;
     if (id === null || (id === "nopr" && !input.health.git)) continue;
     const list = buckets.get(id) ?? [];
-    list.push({ workspace, activity: isHeld ? held.activity : lastActivity(workspace), current });
+    list.push({ workspace, activity: hold ? hold.activity : lastActivity(workspace), current });
     buckets.set(id, list);
   }
   const before = new Map<string, SectionNode | WorkspaceNode>();

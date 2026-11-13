@@ -9,7 +9,9 @@ import {
   checkNames,
   composerTitle,
   fixPrompt,
+  draftFor,
   needsAnswer,
+  nextAttempt,
   primaryAgent,
   sentMessage,
 } from "../shared/prompts";
@@ -167,6 +169,43 @@ describe("needsAnswer", () => {
 
   it("is true for a permission wait without requiresAttention, as Paseo buckets it", () => {
     expect(needsAnswer("done", agent("a", { requiresAttention: false, attentionReason: "permission" }))).toBe(true);
+  });
+});
+
+describe("draftFor", () => {
+  const saved = { workspaceKey: W1, purpose: "Fix", text: "PR #412: fix lint first" };
+
+  it("restores the draft for the same workspace and purpose", () => {
+    expect(draftFor(saved, W1, "Fix")).toBe("PR #412: fix lint first");
+  });
+
+  it("has nothing for another workspace or purpose, or without a draft", () => {
+    expect(draftFor(saved, JSON.stringify(["mac", "w2"]), "Fix")).toBeNull();
+    expect(draftFor(saved, W1, "Open a PR")).toBeNull();
+    expect(draftFor(null, W1, "Fix")).toBeNull();
+  });
+});
+
+describe("nextAttempt", () => {
+  let count = 0;
+  const id = () => `m${++count}`;
+
+  it("takes a new message id for the first send", () => {
+    count = 0;
+    expect(nextAttempt(null, "Fix it", false, id)).toEqual({ messageId: "m1", text: "Fix it", steer: false });
+  });
+
+  it("keeps the message id when the same request is sent again, so the daemon sends it once", () => {
+    count = 0;
+    const first = nextAttempt(null, "Fix it", false, id);
+    expect(nextAttempt(first, "Fix it", false, id)).toBe(first);
+  });
+
+  it("takes a new id once the text or the turn behaviour changes", () => {
+    count = 0;
+    const first = nextAttempt(null, "Fix it", false, id);
+    expect(nextAttempt(first, "Fix it now", false, id).messageId).toBe("m2");
+    expect(nextAttempt(first, "Fix it", true, id).messageId).toBe("m3");
   });
 });
 
