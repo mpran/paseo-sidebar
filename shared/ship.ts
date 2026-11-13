@@ -1,0 +1,275 @@
+import type { AgentDetail } from "./entities";
+import { type GitInfo, workReasons } from "./git";
+import type { FeedHealth, PrInfo } from "./pr";
+import { OPEN_PR_PROMPT, checkNames, fixPrompt, needsAnswer, primaryAgent } from "./prompts";
+import {
+  type LinePart,
+  type QueueAction,
+  type QueueHold,
+  type QueueRow,
+  SEPARATOR,
+  gates,
+  lineText,
+  sizeGate,
+  text,
+} from "./queues";
+import type { Indicator } from "./status";
+import type { WorkspaceInfo } from "./tree";
+import {
+  type SectionNode,
+  type ViewInput,
+  activeWorkspaces,
+  compareText,
+  flatDetail,
+  lastActivity,
+  sectionNode,
+  shortName,
+  titleOf,
+  workspaceRow,
+} from "./views";
+
+// Ship: every pull request by what stands between it and merge, plus unpushed work without one.
+
+export type ShipSectionId = "merge" | "review" | "blocked" | "nopr" | "flight" | "landed";
+
+const SECTIONS: readonly { id: ShipSectionId; label: string; icon: string; tone: Indicator | null }[] = [
+  { id: "merge", label: "Ready to merge", icon: "GitMerge", tone: "attention" },
+  { id: "review", label: "Needs your review", icon: "Eye", tone: "attention" },
+  { id: "blocked", label: "Blocked", icon: "CircleX", tone: "failed" },
+  { id: "nopr", label: "No PR yet", icon: "GitBranch", tone: null },
+  { id: "flight", label: "In flight", icon: "CircleDashed", tone: "running" },
+  { id: "landed", label: "Landed", icon: "Archive", tone: null },
+];
+
+export function shipSectionKey(id: ShipSectionId): string {
+  return `section:ship:${id}`;
+}
+
+/** Work a PR would carry: uncommitted changes or commits not on the remote. Unknown isn't. */
+function hasUnpushedWork(git: GitInfo | null): boolean {
+  const runtime = git?.runtime;
+  return !!runtime && (runtime.dirty === true || (runtime.ahead !== null && runtime.ahead > 0));
+}
+
+/**
+ * The first matching section, or null when Ship doesn't list the workspace. The PR rules apply
+ * only with a PR; without one, a finished worktree with unpushed work has No PR yet.
+ */
+export function shipBucket(
+  workspace: Pick<WorkspaceInfo, "indicator" | "kind">,
+  pr: PrInfo | null,
+  git: GitInfo | null,
+): ShipSectionId | null {
+  if (pr === null) {
+    const finished = workspace.indicator === "done" || workspace.indicator === "attention";
+    return finished && workspace.kind === "worktree" && hasUnpushedWork(git) ? "nopr" : null;
+  }
+  if (pr.state === "merged" || pr.state === "closed") return "landed";
+  if (
+    workspace.indicator === "running" ||
+    pr.state === "draft" ||
+    (pr.ci?.state === "running" && workspace.indicator !== "failed")
+  )
+    return "flight";
+  if (pr.ci?.state === "failed" || pr.mergeable === "CONFLICTING" || pr.review === "changes_requested")
+    return "blocked";
+  return pr.review === "approved" ? "merge" : "review";
+}
+
+export interface ShipInput extends ViewInput {
+  /** PRs by workspace ref key; empty while the PR family is in error. */
+  prs: ReadonlyMap<string, PrInfo>;
+  /** Git state by workspace ref key; empty while the git family is in error. */
+  gits: ReadonlyMap<string, GitInfo>;
+  health: FeedHealth;
+  /** Agent snapshots, for the prompt target. */
+  agents: readonly AgentDetail[];
+}
+
+function bucketOf(input: ShipInput, workspace: WorkspaceInfo): ShipSectionId | null {
+  return shipBucket(
+    workspace,
+    input.prs.get(workspace.key) ?? null,
+    input.health.git ? (input.gits.get(workspace.key) ?? null) : null,
+  );
+}
+
+export function captureShipHold(workspace: WorkspaceInfo, input: ShipInput): QueueHold | null {
+  if (!input.health.pr) return null;
+  const section = bucketOf(input, workspace);
+  if (section === null) return null;
+  return { workspaceKey: workspace.key, mode: "ship", section, activity: lastActivity(workspace) };
+}
+
+/** Oldest last activity first, then title A–Z, then key. */
+function oldestFirst(
+  left: { workspace: WorkspaceInfo; activity: number | null },
+  right: { workspace: WorkspaceInfo; activity: number | null },
+): number {
+  return (
+    (left.activity ?? -Infinity) - (right.activity ?? -Infinity) ||
+    compareText(titleOf(left.workspace), titleOf(right.workspace)) ||
+    left.workspace.key.localeCompare(right.workspace.key)
+  );
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function blockedReasons(pr: PrInfo): string[] {
+  const reasons: string[] = [];
+  if (pr.ci?.state === "failed")
+    reasons.push(pr.failing.length > 0 ? `${checkNames(pr.failing)} failing` : "checks failing");
+  if (pr.mergeable === "CONFLICTING") reasons.push("conflicts");
+  if (pr.review === "changes_requested") reasons.push("changes requested");
+  return reasons;
+}
+
+function flightWord(workspace: WorkspaceInfo, pr: PrInfo | null): string {
+  if (workspace.indicator === "running") return "agent working";
+  if (workspace.indicator === "needs_input") return "agent waiting on you";
+  return pr?.state === "draft" ? "draft" : "checks running";
+}
+
+const ANSWER: QueueAction = { id: "answer", label: "Answer", icon: null, kind: "primary" };
+
+/** A prompt action to the primary agent, Answer while one waits, or nothing without an agent. */
+function promptAction(
+  input: ShipInput,
+  workspace: WorkspaceInfo,
+  label: string,
+  kind: "primary" | "default",
+  prompt: string,
+): QueueAction | null {
+  const agent = primaryAgent(input.agents, workspace.key, "prompt");
+  if (needsAnswer(workspace.indicator, agent)) return ANSWER;
+  if (agent === null) return null;
+  return { id: "prompt", label, icon: "Send", kind, prompt, agentKey: agent.key };
+}
+
+function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectionId): QueueRow {
+  const pr = input.prs.get(workspace.key) ?? null;
+  const git = input.health.git ? (input.gits.get(workspace.key) ?? null) : null;
+  const name = input.index.projectName.get(workspace.projectKey);
+  const project = name === undefined ? null : shortName(name);
+  const tail = (parts: LinePart[]): LinePart[] =>
+    project === null ? parts : [...parts, SEPARATOR, text(project)];
+  let line2: LinePart[];
+  let line3: QueueRow["line3"] = null;
+  let action: QueueAction | null = null;
+  switch (section) {
+    case "merge":
+      line2 = [
+        ...gates(pr, workspace.diffStat),
+        ...(pr?.mergeable === "UNKNOWN"
+          ? [text("mergeable unknown")]
+          : project === null
+            ? []
+            : [text(project)]),
+      ];
+      if (pr) action = { id: "openPr", label: "Open PR", icon: "ExternalLink", kind: "primary", url: pr.url };
+      break;
+    case "review":
+      line2 = [...gates(pr, workspace.diffStat), ...(project === null ? [] : [text(project)])];
+      action = { id: "review", label: "Review", icon: null, kind: "primary" };
+      break;
+    case "blocked": {
+      line2 = [...gates(pr, workspace.diffStat), ...(project === null ? [] : [text(project)])];
+      const reasons = pr ? blockedReasons(pr) : [];
+      if (reasons.length > 0) line3 = { text: reasons.join(" · "), tone: "danger" };
+      if (pr) action = promptAction(input, workspace, "Fix", "primary", fixPrompt(pr));
+      break;
+    }
+    case "nopr": {
+      const runtime = git?.runtime;
+      const what =
+        runtime?.dirty === true
+          ? "uncommitted changes"
+          : `${plural(runtime?.ahead ?? 0, "commit")} not pushed`;
+      const size = sizeGate(workspace.diffStat);
+      line2 = tail([text(what, null), ...(size ? [size] : [])]);
+      action = promptAction(input, workspace, "Open a PR", "default", OPEN_PR_PROMPT);
+      break;
+    }
+    case "flight":
+      line2 = tail([...gates(pr, workspace.diffStat), text(flightWord(workspace, pr))]);
+      break;
+    case "landed": {
+      const parts: LinePart[] = pr ? [{ kind: "pr", pr, words: false }, text(pr.state)] : [];
+      if (input.health.git) {
+        const reasons = workReasons(git?.runtime ?? null);
+        if (reasons.length > 0)
+          parts.push(
+            { kind: "glyph", icon: "TriangleAlert", tone: "warning", text: null, tooltip: "Holds work" },
+            text(reasons.join(", ")),
+          );
+        action = {
+          id: "archive",
+          label: "Archive",
+          icon: null,
+          kind: reasons.length > 0 ? "danger" : "default",
+          reasons,
+        };
+      }
+      line2 = tail(parts);
+      break;
+    }
+  }
+  const tooltip = [lineText(line2), line3?.text ?? null].filter((line) => line).join("\n");
+  return { line2, line3, action, tooltip };
+}
+
+export interface ShipResult {
+  sections: SectionNode[];
+  /** The PR family is in error: Ship can't sort anything. */
+  unavailable: boolean;
+}
+
+/**
+ * Ship's sections, empty ones left out. While the git family is in error No PR yet is hidden and
+ * Landed shows no warning or Archive. The held workspace keeps its section and sort value.
+ */
+export function shipSections(input: ShipInput, hold: QueueHold | null): ShipResult {
+  if (!input.health.pr) return { sections: [], unavailable: true };
+  const workspaces = activeWorkspaces(input);
+  const byKey = new Map(workspaces.map((workspace) => [workspace.key, workspace]));
+  const held = hold?.mode === "ship" ? hold : null;
+  const buckets = new Map<ShipSectionId, { workspace: WorkspaceInfo; activity: number | null }[]>();
+  for (const workspace of workspaces) {
+    const isHeld = held?.workspaceKey === workspace.key;
+    const id = isHeld ? (held.section as ShipSectionId) : bucketOf(input, workspace);
+    if (id === null || (id === "nopr" && !input.health.git)) continue;
+    const list = buckets.get(id) ?? [];
+    list.push({ workspace, activity: isHeld ? held.activity : lastActivity(workspace) });
+    buckets.set(id, list);
+  }
+  const sections: SectionNode[] = [];
+  for (const definition of SECTIONS) {
+    const list = buckets.get(definition.id);
+    if (!list) continue;
+    const key = shipSectionKey(definition.id);
+    const rows = list.sort(oldestFirst).map(({ workspace }) =>
+      workspaceRow(workspace, `${key}/${workspace.key}`, {
+        detail: flatDetail(input, byKey, workspace, "activity"),
+        queue: shipRow(input, workspace, definition.id),
+      }),
+    );
+    sections.push(sectionNode(key, definition.label, definition.icon, rows, { tone: definition.tone }));
+  }
+  return { sections, unavailable: false };
+}
+
+/** "2 to merge · 1 to review · 0 blocked · 3 in flight", counting what's listed. */
+export function shipStrip(sections: readonly SectionNode[]): string {
+  const count = (id: ShipSectionId) =>
+    sections.find((section) => section.key === shipSectionKey(id))?.count ?? 0;
+  return `${count("merge")} to merge · ${count("review")} to review · ${count("blocked")} blocked · ${count("flight")} in flight`;
+}
+
+/** Ship's extra search text: failing check names, by workspace ref key. */
+export function shipSearchText(prs: ReadonlyMap<string, PrInfo>): ReadonlyMap<string, string> {
+  const result = new Map<string, string>();
+  for (const [key, pr] of prs) if (pr.failing.length > 0) result.set(key, pr.failing.join(" "));
+  return result;
+}

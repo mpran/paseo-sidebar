@@ -1,5 +1,6 @@
 import { type Indicator, worstIndicator } from "./status";
 import type { GroupBy, ShownAbove } from "./layout";
+import type { QueueRow } from "./queues";
 import { contains, coveringAgents } from "./search";
 import {
   type FolderNode,
@@ -141,11 +142,11 @@ export interface ViewInput {
   midnight: number;
 }
 
-function compareText(left: string, right: string): number {
+export function compareText(left: string, right: string): number {
   return left.localeCompare(right, undefined, { sensitivity: "base", numeric: true });
 }
 
-function titleOf(workspace: WorkspaceInfo): string {
+export function titleOf(workspace: WorkspaceInfo): string {
   return workspace.title ?? workspace.name;
 }
 
@@ -167,13 +168,14 @@ export function countRows(nodes: readonly WorkspaceNode[]): number {
   return nodes.reduce((total, node) => total + 1 + countRows(node.workers), 0);
 }
 
-function workspaceRow(
+export function workspaceRow(
   workspace: WorkspaceInfo,
   key: string,
   options: {
     detail: WorkspaceDetail;
     workers?: WorkspaceNode[];
     projectName?: string | null;
+    queue?: QueueRow;
   },
 ): WorkspaceNode {
   const workers = options.workers ?? [];
@@ -194,10 +196,11 @@ function workspaceRow(
       null,
     ),
     detail: options.detail,
+    ...(options.queue ? { queue: options.queue } : {}),
   };
 }
 
-function sectionNode(
+export function sectionNode(
   key: string,
   label: string,
   icon: string,
@@ -216,7 +219,7 @@ function sectionNode(
   };
 }
 
-function activeWorkspaces(input: ViewInput): WorkspaceInfo[] {
+export function activeWorkspaces(input: ViewInput): WorkspaceInfo[] {
   return input.workspaces.filter((workspace) => !workspace.archiving);
 }
 
@@ -232,7 +235,7 @@ function coordinatorTitle(
 }
 
 /** Context line, short project name for Compact, worker mark and time for a flat row. */
-function flatDetail(
+export function flatDetail(
   input: ViewInput,
   byKey: ReadonlyMap<string, WorkspaceInfo>,
   workspace: WorkspaceInfo,

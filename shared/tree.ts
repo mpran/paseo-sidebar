@@ -1,4 +1,5 @@
 import type { Layout } from "./layout";
+import type { QueueRow } from "./queues";
 import { descendantIds } from "./ops";
 import { resolvePlacement } from "./placement";
 import { type Indicator, worstIndicator } from "./status";
@@ -88,6 +89,8 @@ export interface WorkspaceNode {
   detail?: WorkspaceDetail;
   /** Focus, Display → Dim: the row is also listed in a section above. */
   dim?: boolean;
+  /** Queue rows: gates, extra lines and the trailing action. */
+  queue?: QueueRow;
 }
 
 export interface WorkspaceDetail {
