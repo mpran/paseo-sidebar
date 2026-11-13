@@ -46,6 +46,7 @@ const pr = (fields: Partial<PrInfo> = {}): PrInfo => ({
   review: null,
   mergeable: null,
   baseRef: "main",
+  headRef: "feat/rates",
   failing: [],
   ...fields,
 });
@@ -54,7 +55,7 @@ const git = (
   ahead: number | null,
   aheadOfBase: number | null = null,
   scripts: ScriptInfo[] = [],
-): GitInfo => ({ runtime: { dirty, ahead, aheadOfBase }, scripts });
+): GitInfo => ({ runtime: { dirty, ahead, aheadOfBase, branch: "feat/rates" }, scripts });
 const clean = git(false, 0);
 const script = (name: string, running: boolean, terminalId: string | null = null): ScriptInfo => ({
   name,
@@ -228,6 +229,15 @@ describe("cleanupBucket", () => {
     expect(cleanupBucket(facts({ pr: pr(), git: git(null, null, 3) }))).toBe("holds");
     expect(cleanupBucket(facts({ pr: pr(), git: git(true, 0) }))).toBe("holds");
     expect(cleanupBucket(facts({ pr: pr(), git: git(false, 2) }))).toBe("holds");
+  });
+
+  it("holds a merged PR's clean tree with no upstream on a detached HEAD or another branch", () => {
+    const on = (branch: string | null): GitInfo => ({
+      runtime: { dirty: false, ahead: null, aheadOfBase: 0, branch },
+      scripts: [],
+    });
+    expect(cleanupBucket(facts({ pr: pr(), git: on(null) }))).toBe("holds");
+    expect(cleanupBucket(facts({ pr: pr(), git: on("other") }))).toBe("holds");
   });
 
   it("is PR closed when closed without merge and clean", () => {

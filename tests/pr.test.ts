@@ -76,6 +76,7 @@ describe("parsePr", () => {
       review: null,
       mergeable: null,
       baseRef: "main",
+      headRef: "wn-143",
       failing: [],
     });
   });
@@ -169,6 +170,12 @@ describe("parsePr: merge gates", () => {
     expect(parsePr(withPr({ baseRefName: 3 })).kind).toBe("malformed");
   });
 
+  it("reads the head branch, null when absent", () => {
+    expect(ok(withPr({ headRefName: "feat/rates" })).headRef).toBe("feat/rates");
+    expect(ok(withPr({ headRefName: undefined })).headRef).toBeNull();
+    expect(parsePr(withPr({ headRefName: 3 })).kind).toBe("malformed");
+  });
+
   it("lists failing check names in descriptor order without repeats", () => {
     const checks = [
       { name: "lint", status: "failure", url: null },
@@ -190,6 +197,7 @@ describe("samePr: merge gates", () => {
     expect(samePr(base, ok(withPr({ reviewDecision: "approved" })))).toBe(false);
     expect(samePr(base, ok(withPr({ mergeable: "CONFLICTING" })))).toBe(false);
     expect(samePr(base, ok(withPr({ baseRefName: "develop" })))).toBe(false);
+    expect(samePr(base, ok(withPr({ headRefName: "other" })))).toBe(false);
     const failing = (names: string[]) =>
       ok(withPr({ checks: names.map((name) => ({ name, status: "failure", url: null })) }));
     expect(samePr(failing(["a"]), failing(["a"]))).toBe(true);
@@ -258,6 +266,7 @@ describe("text", () => {
     review: null,
     mergeable: null,
     baseRef: null,
+    headRef: null,
     failing: [],
     ...fields,
   });

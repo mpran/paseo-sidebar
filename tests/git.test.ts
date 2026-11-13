@@ -29,26 +29,36 @@ describe("parseGit", () => {
       dirty: true,
       ahead: 0,
       aheadOfBase: null,
+      branch: null,
     });
     expect(ok(descriptor({ gitRuntime: { isDirty: false, aheadOfOrigin: 3 } })).runtime).toEqual({
       dirty: false,
       ahead: 3,
       aheadOfBase: null,
+      branch: null,
     });
   });
 
   it("reads commits ahead of the base from aheadBehind", () => {
     const runtime = { isDirty: false, aheadOfOrigin: null, aheadBehind: { ahead: 4, behind: 1 } };
-    expect(ok(descriptor({ gitRuntime: runtime })).runtime).toEqual({ dirty: false, ahead: null, aheadOfBase: 4 });
+    expect(ok(descriptor({ gitRuntime: runtime })).runtime).toEqual({ dirty: false, ahead: null, aheadOfBase: 4, branch: null });
     expect(ok(descriptor({ gitRuntime: { aheadBehind: null } })).runtime?.aheadOfBase).toBeNull();
     expect(ok(descriptor({ gitRuntime: { aheadBehind: { ahead: "4" } } })).runtime?.aheadOfBase).toBeNull();
   });
 
+  it("reads the current branch, null for a detached HEAD or when it doesn't say", () => {
+    const branch = (gitRuntime: Record<string, unknown>) => ok(descriptor({ gitRuntime })).runtime?.branch;
+    expect(branch({ currentBranch: "feat/rates" })).toBe("feat/rates");
+    expect(branch({ currentBranch: null })).toBeNull();
+    expect(branch({})).toBeNull();
+    expect(branch({ currentBranch: 3 })).toBeNull();
+  });
+
   it("reads missing or unknown values as unknown", () => {
-    const unknown = { dirty: null, ahead: null, aheadOfBase: null };
+    const unknown = { dirty: null, ahead: null, aheadOfBase: null, branch: null };
     expect(ok(descriptor({ gitRuntime: {} })).runtime).toEqual(unknown);
     expect(
-      ok(descriptor({ gitRuntime: { isDirty: "yes", aheadOfOrigin: "2", currentBranch: "x" } })).runtime,
+      ok(descriptor({ gitRuntime: { isDirty: "yes", aheadOfOrigin: "2", currentBranch: 1 } })).runtime,
     ).toEqual(unknown);
     expect(ok(descriptor({ gitRuntime: { isDirty: null, aheadOfOrigin: null } })).runtime).toEqual(unknown);
   });
@@ -96,6 +106,11 @@ describe("sameGit", () => {
       ok(descriptor({ gitRuntime: { isDirty: true, aheadOfOrigin: 1, aheadBehind: { ahead, behind: 0 } } }));
     expect(sameGit(behind(2), behind(2))).toBe(true);
     expect(sameGit(behind(2), behind(3))).toBe(false);
+    const on = (currentBranch: string | null) =>
+      ok(descriptor({ gitRuntime: { isDirty: true, aheadOfOrigin: 1, currentBranch } }));
+    expect(sameGit(on("a"), on("a"))).toBe(true);
+    expect(sameGit(on("a"), on("b"))).toBe(false);
+    expect(sameGit(on("a"), on(null))).toBe(false);
     const withScript = (lifecycle: string) =>
       ok(descriptor({ scripts: [{ scriptName: "dev", lifecycle, terminalId: "t" }] }));
     expect(sameGit(withScript("running"), withScript("running"))).toBe(true);
@@ -104,8 +119,13 @@ describe("sameGit", () => {
 });
 
 describe("unpushed", () => {
-  const runtime = (dirty: boolean | null, ahead: number | null, aheadOfBase: number | null = null): GitInfo => ({
-    runtime: { dirty, ahead, aheadOfBase },
+  const runtime = (
+    dirty: boolean | null,
+    ahead: number | null,
+    aheadOfBase: number | null = null,
+    branch: string | null = "feat/rates",
+  ): GitInfo => ({
+    runtime: { dirty, ahead, aheadOfBase, branch },
     scripts: [],
   });
 
@@ -146,37 +166,59 @@ describe("unpushed", () => {
 });
 
 describe("archiveRisk", () => {
-  const runtime = (dirty: boolean | null, ahead: number | null, aheadOfBase: number | null = null): GitInfo => ({
-    runtime: { dirty, ahead, aheadOfBase },
+  const runtime = (
+    dirty: boolean | null,
+    ahead: number | null,
+    aheadOfBase: number | null = null,
+    branch: string | null = "feat/rates",
+  ): GitInfo => ({
+    runtime: { dirty, ahead, aheadOfBase, branch },
     scripts: [],
   });
+  const merged = { state: "merged", headRef: "feat/rates" };
+  const open = { state: "open", headRef: "feat/rates" };
 
   it("is nothing for a clean, pushed tree, merged or not", () => {
-    expect(archiveRisk(false, runtime(false, 0))).toEqual({ reasons: [], branchDeleted: false });
-    expect(archiveRisk(true, runtime(false, 0, 3))).toEqual({ reasons: [], branchDeleted: false });
+    expect(archiveRisk(open, runtime(false, 0))).toEqual({ reasons: [], branchDeleted: false });
+    expect(archiveRisk(merged, runtime(false, 0, 3))).toEqual({ reasons: [], branchDeleted: false });
   });
 
   it("names unpushed work, then git status unknown", () => {
-    expect(archiveRisk(false, runtime(true, 2)).reasons).toEqual(["uncommitted changes", "2 commits not pushed"]);
-    expect(archiveRisk(false, runtime(false, null, 2)).reasons).toEqual(["2 commits not pushed"]);
-    expect(archiveRisk(false, runtime(true, null, null)).reasons).toEqual(["uncommitted changes", "git status unknown"]);
-    expect(archiveRisk(false, runtime(null, 0)).reasons).toEqual(["git status unknown"]);
-    expect(archiveRisk(false, null).reasons).toEqual(["git status unknown"]);
-    expect(archiveRisk(true, { runtime: null, scripts: [] }).reasons).toEqual(["git status unknown"]);
+    expect(archiveRisk(open, runtime(true, 2)).reasons).toEqual(["uncommitted changes", "2 commits not pushed"]);
+    expect(archiveRisk(open, runtime(false, null, 2)).reasons).toEqual(["2 commits not pushed"]);
+    expect(archiveRisk(open, runtime(true, null, null)).reasons).toEqual(["uncommitted changes", "git status unknown"]);
+    expect(archiveRisk(open, runtime(null, 0)).reasons).toEqual(["git status unknown"]);
+    expect(archiveRisk(open, null).reasons).toEqual(["git status unknown"]);
+    expect(archiveRisk(merged, { runtime: null, scripts: [] }).reasons).toEqual(["git status unknown"]);
   });
 
   it("marks a merged PR whose upstream is gone as branch deleted, ignoring commits ahead of the base", () => {
     // A squash merge leaves the branch ahead of the base.
-    expect(archiveRisk(true, runtime(false, null, 4))).toEqual({ reasons: [], branchDeleted: true });
-    expect(archiveRisk(true, runtime(false, null, null))).toEqual({ reasons: [], branchDeleted: true });
+    expect(archiveRisk(merged, runtime(false, null, 4))).toEqual({ reasons: [], branchDeleted: true });
+    expect(archiveRisk(merged, runtime(false, null, null))).toEqual({ reasons: [], branchDeleted: true });
   });
 
   it("still counts a dirty tree on a merged PR with the upstream gone, and an unknown one", () => {
-    expect(archiveRisk(true, runtime(true, null, 4))).toEqual({ reasons: ["uncommitted changes"], branchDeleted: false });
-    expect(archiveRisk(true, runtime(null, null, 4))).toEqual({ reasons: ["git status unknown"], branchDeleted: false });
+    expect(archiveRisk(merged, runtime(true, null, 4))).toEqual({ reasons: ["uncommitted changes"], branchDeleted: false });
+    expect(archiveRisk(merged, runtime(null, null, 4))).toEqual({ reasons: ["git status unknown"], branchDeleted: false });
   });
 
   it("counts commits ahead of the base when the PR isn't merged", () => {
-    expect(archiveRisk(false, runtime(false, null, 4))).toEqual({ reasons: ["4 commits not pushed"], branchDeleted: false });
+    expect(archiveRisk(open, runtime(false, null, 4))).toEqual({ reasons: ["4 commits not pushed"], branchDeleted: false });
+  });
+
+  it("reads no PR as not merged", () => {
+    expect(archiveRisk(null, runtime(false, null, 4))).toEqual({ reasons: ["4 commits not pushed"], branchDeleted: false });
+  });
+
+  it("isn't branch deleted on a detached HEAD or another branch than the PR's: status unknown", () => {
+    const unknown = { reasons: ["git status unknown"], branchDeleted: false };
+    expect(archiveRisk(merged, runtime(false, null, 4, null))).toEqual(unknown);
+    expect(archiveRisk(merged, runtime(false, null, 0, "other"))).toEqual(unknown);
+    expect(archiveRisk({ state: "merged", headRef: null }, runtime(false, null, 4))).toEqual(unknown);
+    expect(archiveRisk(merged, runtime(true, null, 4, null))).toEqual({
+      reasons: ["uncommitted changes", "git status unknown"],
+      branchDeleted: false,
+    });
   });
 });

@@ -25,6 +25,7 @@ const pr = (fields: Partial<PrInfo> = {}): PrInfo => ({
   review: null,
   mergeable: null,
   baseRef: "main",
+  headRef: "feat/rates",
   failing: [],
   ...fields,
 });

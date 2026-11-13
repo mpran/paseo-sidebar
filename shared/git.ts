@@ -10,6 +10,8 @@ export interface GitRuntime {
   ahead: number | null;
   /** Commits ahead of the base branch (`aheadBehind.ahead`); null when unknown. */
   aheadOfBase: number | null;
+  /** `currentBranch`; null on a detached HEAD or when the descriptor doesn't say. */
+  branch: string | null;
 }
 
 export interface ScriptInfo {
@@ -28,6 +30,7 @@ export type GitParse = { kind: "ok"; git: GitInfo } | { kind: "malformed"; reaso
 
 const runtimeSchema = z
   .object({
+    currentBranch: z.unknown().optional(),
     isDirty: z.unknown().optional(),
     aheadOfOrigin: z.unknown().optional(),
     aheadBehind: z.unknown().optional(),
@@ -70,6 +73,7 @@ export function parseGit(descriptor: unknown): GitParse {
               isRecord(raw.aheadBehind) && typeof raw.aheadBehind.ahead === "number"
                 ? raw.aheadBehind.ahead
                 : null,
+            branch: typeof raw.currentBranch === "string" ? raw.currentBranch : null,
           }
         : null,
       scripts: (scripts.data ?? []).map((script) => ({
@@ -86,7 +90,12 @@ export function sameGit(left: GitInfo, right: GitInfo): boolean {
   const b = right.runtime;
   if (a === null || b === null) {
     if (a !== b) return false;
-  } else if (a.dirty !== b.dirty || a.ahead !== b.ahead || a.aheadOfBase !== b.aheadOfBase)
+  } else if (
+    a.dirty !== b.dirty ||
+    a.ahead !== b.ahead ||
+    a.aheadOfBase !== b.aheadOfBase ||
+    a.branch !== b.branch
+  )
     return false;
   return (
     left.scripts.length === right.scripts.length &&
@@ -139,17 +148,23 @@ export interface ArchiveRisk {
 /**
  * What archiving a workspace risks. With a merged PR and no upstream, commits ahead of the base
  * say nothing (a squash merge leaves them), so only the tree counts and the row is branch
- * deleted when it's clean. Unknown status is a reason, never "nothing".
+ * deleted when it's clean and on the PR's own branch. A detached HEAD, or a branch that isn't
+ * the PR's (one that never tracked an upstream), is unknown. Unknown status is a reason, never
+ * "nothing".
  */
-export function archiveRisk(merged: boolean, git: GitInfo | null): ArchiveRisk {
+export function archiveRisk(
+  pr: { state: string; headRef: string | null } | null,
+  git: GitInfo | null,
+): ArchiveRisk {
   const runtime = git?.runtime ?? null;
   if (runtime === null) return { reasons: [UNKNOWN_REASON], branchDeleted: false };
-  if (merged && runtime.ahead === null) {
-    if (runtime.dirty === false) return { reasons: [], branchDeleted: true };
-    return {
-      reasons: [runtime.dirty === true ? "uncommitted changes" : UNKNOWN_REASON],
-      branchDeleted: false,
-    };
+  if (pr?.state === "merged" && runtime.ahead === null) {
+    const prBranch = runtime.branch !== null && runtime.branch === pr.headRef;
+    if (runtime.dirty === false && prBranch) return { reasons: [], branchDeleted: true };
+    const reasons: string[] = [];
+    if (runtime.dirty === true) reasons.push("uncommitted changes");
+    if (runtime.dirty === null || !prBranch) reasons.push(UNKNOWN_REASON);
+    return { reasons, branchDeleted: false };
   }
   const work = unpushed(git);
   return {

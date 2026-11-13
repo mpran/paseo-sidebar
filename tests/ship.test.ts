@@ -34,11 +34,12 @@ const pr = (fields: Partial<PrInfo> = {}): PrInfo => ({
   review: null,
   mergeable: null,
   baseRef: "main",
+  headRef: "feat/rates",
   failing: [],
   ...fields,
 });
 const git = (dirty: boolean | null, ahead: number | null, aheadOfBase: number | null = null): GitInfo => ({
-  runtime: { dirty, ahead, aheadOfBase },
+  runtime: { dirty, ahead, aheadOfBase, branch: "feat/rates" },
   scripts: [],
 });
 const clean = git(false, 0);

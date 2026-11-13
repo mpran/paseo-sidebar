@@ -35,6 +35,8 @@ export interface PrInfo {
   mergeable: Mergeable | null;
   /** The base branch name, or null when the forge doesn't say. */
   baseRef: string | null;
+  /** The head branch name, or null when the forge doesn't say. */
+  headRef: string | null;
   /** Failing check names in descriptor order, without repeats. */
   failing: readonly string[];
 }
@@ -55,6 +57,7 @@ const pullRequestSchema = z.object({
   checks: z.array(z.object({ name: z.string().optional(), status: z.string() })).nullish(),
   checksStatus: z.string().nullish(),
   baseRefName: z.string().nullish(),
+  headRefName: z.string().nullish(),
   // Paseo's own schema catches an unknown mergeable as UNKNOWN; a review it doesn't know is none.
   mergeable: z
     .enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"])
@@ -148,6 +151,7 @@ export function parsePr(descriptor: unknown): PrParse {
       review: pr.reviewDecision ?? null,
       mergeable: pr.mergeable ?? null,
       baseRef: pr.baseRefName ?? null,
+      headRef: pr.headRefName ?? null,
       failing: failingChecks(pr),
     },
   };
@@ -174,6 +178,7 @@ export function samePr(left: PrInfo, right: PrInfo): boolean {
     left.review === right.review &&
     left.mergeable === right.mergeable &&
     left.baseRef === right.baseRef &&
+    left.headRef === right.headRef &&
     left.failing.length === right.failing.length &&
     left.failing.every((name, index) => name === right.failing[index])
   );

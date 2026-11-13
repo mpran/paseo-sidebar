@@ -169,7 +169,7 @@ export function cleanupBucket(facts: CleanupFacts): CleanupSectionId | null {
       pr?.state === "closed" ||
       (pr === null && facts.idleAt !== null && facts.now - facts.idleAt >= IDLE_DAYS * DAY);
     if (candidate) {
-      const risk = archiveRisk(merged, git);
+      const risk = archiveRisk(pr, git);
       if (risk.branchDeleted) return "deleted";
       if (risk.reasons.length > 0) return "holds";
       return merged ? "safe" : pr === null ? "idle" : "closed";
@@ -315,7 +315,7 @@ function cleanupRow(context: Context, workspace: WorkspaceInfo, section: Cleanup
   const after = (parts: LinePart[]): LinePart[] => [...parts, ...tail];
   const badge: LinePart[] = pr ? [{ kind: "pr", pr, words: false }] : [];
   const risk: ArchiveRisk | null = input.health.git
-    ? archiveRisk(pr?.state === "merged", git)
+    ? archiveRisk(pr, git)
     : null;
   let line2: LinePart[];
   let line3Parts: LinePart[] | null = null;

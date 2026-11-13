@@ -211,7 +211,7 @@ function shipRow(context: Context, workspace: WorkspaceInfo, section: ShipSectio
     case "landed": {
       const parts: LinePart[] = pr ? [{ kind: "pr", pr, words: false }, text(pr.state)] : [];
       if (input.health.git) {
-        risk = archiveRisk(pr?.state === "merged", git);
+        risk = archiveRisk(pr, git);
         const { reasons, branchDeleted } = risk;
         if (branchDeleted) parts.push(text("remote branch deleted"));
         else if (reasons.length > 0)
