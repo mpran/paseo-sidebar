@@ -21,7 +21,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { DragSubject } from "../shared/drop";
-import type { LinePart, QueueAction, Tone } from "../shared/queues";
+import type { LinePart, QueueAction, QueueRow, Tone } from "../shared/queues";
 import {
   type CiSummary,
   type PrInfo,
@@ -373,14 +373,20 @@ function RelativeTime({
   at,
   color,
   label,
+  tooltip = null,
 }: {
   at: number;
   color: string;
   label: string;
+  /** Desktop tooltip, e.g. "Run age". */
+  tooltip?: string | null;
 }) {
   const now = useNow();
+  const node = useRef<Text | null>(null);
+  useEffect(() => setTooltip(node.current, tooltip), [tooltip]);
   return (
     <Text
+      ref={node}
       selectable={false}
       accessibilityLabel={label}
       style={{ color, fontSize: 11, lineHeight: 16, fontVariant: ["tabular-nums"] }}
@@ -628,8 +634,7 @@ export const Row = memo(function Row({
     lead = <Avatar name={row.node.name} seed={row.node.projectKey} theme={theme} />;
   else if (row.kind === "section") {
     const header = row.node;
-    lead =
-      header.projectKey !== null ? (
+    lead = header.fold ? null : header.projectKey !== null ? (
         <Avatar name={header.label} seed={header.projectKey} theme={theme} />
       ) : (
         <Icon
@@ -664,7 +669,14 @@ export const Row = memo(function Row({
       <RelativeTime
         at={since}
         color={muted}
-        label={detail.sinceKind === "status" ? "time in this status" : "since last activity"}
+        label={
+          detail.sinceKind === "status"
+            ? "time in this status"
+            : detail.sinceKind === "age"
+              ? "run age"
+              : "since last activity"
+        }
+        tooltip={detail.sinceKind === "age" && !touch ? "Run age" : null}
       />
     ) : null;
   const actionButton =
@@ -760,7 +772,9 @@ export const Row = memo(function Row({
         numberOfLines={1}
         selectable={false}
         style={
-          section
+          section?.fold
+            ? { flexShrink: 1, color: muted, fontSize: 11, lineHeight: 16 }
+            : section
             ? {
                 flexShrink: 1,
                 color: hovered || focused ? theme.colors.foreground : muted,
@@ -774,7 +788,7 @@ export const Row = memo(function Row({
                 color: theme.colors.foreground,
                 fontSize: 12,
                 lineHeight: 16,
-                fontWeight: row.kind === "folder" ? "500" : "400",
+                fontWeight: row.kind === "folder" || queue?.strong ? "500" : "400",
               }
         }
       >
@@ -836,6 +850,7 @@ export const Row = memo(function Row({
           {queue.chip ? <Chip label={queue.chip} theme={theme} /> : null}
           {queueParts(queue.line2, false)}
         </View>
+        {queue.bar ? <RunBar bar={queue.bar} theme={theme} /> : null}
         {queue.excerpt ? <Excerpt excerpt={queue.excerpt} theme={theme} touch={touch} /> : null}
         {queue.line3 ? (
           <Text
@@ -863,7 +878,10 @@ export const Row = memo(function Row({
                 kind={action.kind}
                 theme={theme}
                 touch={touch}
-                busy={answering !== null && !answering.done && answering.index === index}
+                busy={
+                  (answering !== null && !answering.done && answering.index === index) ||
+                  (busy && action.id === "archiveRun")
+                }
                 disabled={busy || answering !== null}
                 onPress={() => env.action(row, action)}
               />
@@ -927,7 +945,7 @@ export const Row = memo(function Row({
   let count: number | null = null;
   if (row.kind === "folder") count = row.node.projectCount;
   else if (row.kind === "project") count = row.node.workspaceCount;
-  else if (section) count = section.count;
+  else if (section && !section.fold) count = section.count;
   const showCounts = counts !== null && countEntries(counts).length > 0;
   // Compact: PR state then CI, no words; `#N` only while the query matches it.
   const prMini =
@@ -1109,6 +1127,49 @@ export const Row = memo(function Row({
     </View>
   );
 });
+
+const BAR_HEIGHT = 4;
+
+/** A run's progress: one segment per status, width by count, at least 3 px; done faded. */
+function RunBar({
+  bar,
+  theme,
+}: {
+  bar: NonNullable<QueueRow["bar"]>;
+  theme: PluginTheme;
+}) {
+  return (
+    <View
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={bar.label}
+      style={{
+        flexDirection: "row",
+        gap: 1,
+        height: BAR_HEIGHT,
+        marginTop: 5,
+        marginBottom: 3,
+        borderRadius: BAR_HEIGHT / 2,
+        overflow: "hidden",
+        backgroundColor: theme.colors.surface2,
+      }}
+    >
+      {bar.segments.map((segment) => (
+        <View
+          key={segment.indicator}
+          style={{
+            flexGrow: segment.count,
+            flexShrink: 1,
+            flexBasis: 0,
+            minWidth: 3,
+            backgroundColor: dotStyle(segment.indicator, theme.colors).color,
+            opacity: segment.indicator === "done" ? 0.45 : 1,
+          }}
+        />
+      ))}
+    </View>
+  );
+}
 
 /** A small tag before a queue row's second line, e.g. `plan`. */
 function Chip({ label, theme }: { label: string; theme: PluginTheme }) {
