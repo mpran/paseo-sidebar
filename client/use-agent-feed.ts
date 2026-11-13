@@ -88,6 +88,11 @@ export class AgentFeedBoundary extends Component<
     return { failed: true };
   }
 
+  /** Inbox mounts the feed afresh each time it opens; a crash in an earlier one is over. */
+  override componentDidMount(): void {
+    if (!this.state.failed) this.props.store.recover();
+  }
+
   override componentDidCatch(): void {
     this.props.store.crash();
   }

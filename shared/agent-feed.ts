@@ -256,6 +256,8 @@ export interface AgentFeedStore extends FeedStoreWriter<HostAgents> {
   ready(serverId: string): boolean;
   /** The feed threw while rendering. */
   crash(): void;
+  /** The feed's boundary mounted fresh: a past crash no longer counts. */
+  recover(): void;
 }
 
 const NO_AGENTS: ReadonlyMap<string, AgentFeedEntry> = new Map();
@@ -343,6 +345,11 @@ export function createAgentFeedStore(): AgentFeedStore {
     },
     crash() {
       crashed = true;
+      changed(false);
+    },
+    recover() {
+      if (!crashed) return;
+      crashed = false;
       changed(false);
     },
   };

@@ -228,6 +228,32 @@ describe("agent feed store", () => {
     expect(store.status().error).toBe("connection");
   });
 
+  it("clears a crash when the boundary mounts fresh: the bar and the data recover together", () => {
+    const store = createAgentFeedStore();
+    store.setHost("mac", hostWith(agent("a1")));
+    let calls = 0;
+    store.subscribe(() => calls++);
+    store.crash();
+    expect(store.status().error).toBe("connection");
+    expect(store.bar()).toBe("connection");
+    expect(store.agents().size).toBe(0);
+    store.recover();
+    expect(store.status().error).toBeNull();
+    expect(store.bar()).toBeNull();
+    expect(store.agents().size).toBe(1);
+    expect(calls).toBe(2);
+    store.recover();
+    expect(calls).toBe(2);
+  });
+
+  it("keeps a failing host's error through a crash recovery", () => {
+    const store = createAgentFeedStore();
+    store.setFailing("mac", true);
+    store.crash();
+    store.recover();
+    expect(store.status().error).toBe("connection");
+  });
+
   it("hides a dismissed bar until the error changes or follows a recovery", () => {
     const store = createAgentFeedStore();
     store.setFailing("mac", true);
