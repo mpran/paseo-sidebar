@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { type GitInfo, type GitParse, parseGit, sameGit } from "./git";
 import type { QueueMode } from "./layout";
+import { parsePlacementKey } from "./placement";
 import { contains } from "./search";
 import { isLightSurface } from "./status";
 
@@ -347,6 +348,12 @@ function hasKey(host: HostPrs, key: string): boolean {
   return (
     host.prs.has(key) || host.malformed.has(key) || host.git.has(key) || host.gitMalformed.has(key)
   );
+}
+
+/** The raw workspace feed of the workspace's host lists it. */
+export function feedLists(store: Pick<PrFeedStore, "host">, workspaceKey: string): boolean {
+  const hostId = parsePlacementKey(workspaceKey)?.hostId;
+  return hostId !== undefined && hasKey(store.host(hostId), workspaceKey);
 }
 
 /** Drops every workspace whose key isn't in `keep`. Returns `host` itself when none is dropped. */

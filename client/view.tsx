@@ -97,6 +97,7 @@ import {
   QUEUE_FEED_MESSAGES,
   type WorkspaceFeedError,
   createPrFeedStore,
+  feedLists,
 } from "../shared/pr";
 import {
   type ComposerDraft,
@@ -308,6 +309,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       state,
       new Set(entitiesRef.current.workspaces.map((workspace) => workspace.key)),
       prStore.loaded,
+      (workspaceKey) => feedLists(prStore, workspaceKey),
     ),
   );
   const mode = prefs.mode;

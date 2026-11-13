@@ -614,16 +614,19 @@ function runKeyWorkspace(key: string): string | null {
 
 /**
  * A header list without the Runs keys of workspaces a loaded host no longer lists, capped at the
- * newest 300. Keys of hosts that haven't loaded stay: a partial list looks like removals.
+ * newest 300. A workspace counts as listed when the snapshot list (`listed`) or the raw workspace
+ * feed (`feedLists`) has it, as either can lag the other. Keys of hosts that haven't loaded stay:
+ * a partial list looks like removals.
  */
 export function pruneRunKeys(
   keys: readonly string[],
   listed: ReadonlySet<string>,
   loaded: (hostId: string) => boolean,
+  feedLists: (workspaceKey: string) => boolean = () => false,
 ): string[] {
   const kept = keys.filter((key) => {
     const workspaceKey = runKeyWorkspace(key);
-    if (workspaceKey === null || listed.has(workspaceKey)) return true;
+    if (workspaceKey === null || listed.has(workspaceKey) || feedLists(workspaceKey)) return true;
     const hostId = parsePlacementKey(workspaceKey)?.hostId;
     return hostId === undefined || !loaded(hostId);
   });
@@ -635,10 +638,11 @@ export function pruneViewKeys(
   state: ViewState,
   listed: ReadonlySet<string>,
   loaded: (hostId: string) => boolean,
+  feedLists?: (workspaceKey: string) => boolean,
 ): ViewState {
   const next = { ...state };
-  if (state.collapsed) next.collapsed = pruneRunKeys(state.collapsed, listed, loaded);
-  if (state.opened) next.opened = pruneRunKeys(state.opened, listed, loaded);
+  if (state.collapsed) next.collapsed = pruneRunKeys(state.collapsed, listed, loaded, feedLists);
+  if (state.opened) next.opened = pruneRunKeys(state.opened, listed, loaded, feedLists);
   return next;
 }
 

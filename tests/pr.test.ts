@@ -8,6 +8,7 @@ import {
   ciTooltip,
   createPrFeedStore,
   feedError,
+  feedLists,
   nextFeedStatus,
   parsePr,
   prAccessibility,
@@ -459,6 +460,16 @@ describe("feed store", () => {
     store.setHost("pi", snapshotHost("pi", [withPr({ number: 9 }, "w3")]));
     return store;
   };
+
+  it("tells whether a host's raw feed lists a workspace, PR or not", () => {
+    const store = loaded();
+    store.setHost("mac", snapshotHost("mac", [withPr({}, "w1"), descriptor(null, "w4")]));
+    expect(feedLists(store, K("mac", "w1"))).toBe(true);
+    expect(feedLists(store, K("mac", "w4"))).toBe(true);
+    expect(feedLists(store, K("mac", "w2"))).toBe(false);
+    expect(feedLists(store, K("linux", "w1"))).toBe(false);
+    expect(feedLists(store, "not-a-ref")).toBe(false);
+  });
 
   it("merges every host's PRs by workspace ref key", () => {
     const store = loaded();

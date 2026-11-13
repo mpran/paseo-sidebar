@@ -171,6 +171,15 @@ describe("pruneRunKeys", () => {
     expect(pruneRunKeys(keys, listed, loaded)).toEqual(keys);
   });
 
+  it("keeps keys the raw workspace feed still lists while the snapshot list lags", () => {
+    const keys = [`section:runs:run:${ref("mac", "new")}`, `section:runs:done:${ref("mac", "gone")}`];
+    const feedLists = (workspaceKey: string) => workspaceKey === ref("mac", "new");
+    expect(pruneRunKeys(keys, listed, loaded, feedLists)).toEqual([`section:runs:run:${ref("mac", "new")}`]);
+    expect(pruneViewKeys({ mode: "runs", collapsed: keys }, listed, loaded, feedLists).collapsed).toEqual([
+      `section:runs:run:${ref("mac", "new")}`,
+    ]);
+  });
+
   it("keeps at most the newest 300 keys", () => {
     const keys = Array.from({ length: HEADER_KEYS_MAX + 5 }, (_, index) => `section:x:${index}`);
     const pruned = pruneRunKeys(keys, listed, loaded);
