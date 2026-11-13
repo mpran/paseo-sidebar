@@ -193,6 +193,22 @@ describe("host feed controller", () => {
     expect(h.store.loaded("mac")).toBe(true);
   });
 
+  it("isn't loaded from the moment its connection goes away, until the reload finishes", async () => {
+    const h = harness();
+    h.feed.start();
+    let sub = await h.connect();
+    sub.snapshot(page([withPr("w1", 1)]));
+    expect(h.store.loaded("mac")).toBe(true);
+    sub.observer?.error(new Error("Paseo connection changed; call getPaseoClient again: mac"));
+    await flush();
+    expect(h.store.status().error).toBeNull();
+    expect(h.store.loaded("mac")).toBe(false);
+    await h.tick();
+    sub = await h.connect();
+    sub.snapshot(page([withPr("w1", 1)]));
+    expect(h.store.loaded("mac")).toBe(true);
+  });
+
   it("forgets that a host loaded when it goes offline", async () => {
     const h = harness();
     h.feed.start();

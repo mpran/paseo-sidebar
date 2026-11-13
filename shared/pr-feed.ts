@@ -109,6 +109,8 @@ export function createHostFeedController(deps: HostFeedDeps): HostFeedController
   const fail = (error: unknown) => {
     if (disposed) return;
     stop();
+    // What the host shows may be stale until the reload's last page; confirms wait for it.
+    store.setLoaded(serverId, false);
     if (background && backgroundRefused(error)) {
       background = false;
       schedule(0);
