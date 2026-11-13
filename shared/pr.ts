@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { type GitInfo, type GitParse, parseGit, sameGit } from "./git";
+import type { QueueMode } from "./layout";
 import { contains } from "./search";
 import { isLightSurface } from "./status";
 
@@ -179,13 +181,23 @@ export function samePr(left: PrInfo, right: PrInfo): boolean {
 
 // ------------------------------------------------------------------ per-host feed state
 
-/** One host's PRs by workspace ref key, and the workspaces whose PR field didn't parse. */
+/**
+ * One host's workspace descriptors by ref key in two families that fail apart: PRs, and git with
+ * scripts. `malformed` and `gitMalformed` hold the keys whose family didn't parse.
+ */
 export interface HostPrs {
   prs: ReadonlyMap<string, PrInfo>;
   malformed: ReadonlySet<string>;
+  git: ReadonlyMap<string, GitInfo>;
+  gitMalformed: ReadonlySet<string>;
 }
 
-export const EMPTY_HOST: HostPrs = { prs: new Map(), malformed: new Set() };
+export const EMPTY_HOST: HostPrs = {
+  prs: new Map(),
+  malformed: new Set(),
+  git: new Map(),
+  gitMalformed: new Set(),
+};
 
 /** Paseo's normalizeWorkspaceOpaqueId as the app applies it: trimmed, unless that leaves nothing. */
 function workspaceId(id: string): string {
@@ -197,27 +209,56 @@ export function workspaceKey(serverId: string, id: string): string {
   return JSON.stringify([serverId, workspaceId(id)]);
 }
 
-/** The ref key and the parse. A descriptor without an id is malformed under one key per host. */
-function entry(serverId: string, descriptor: unknown): { key: string; result: PrParse } {
+interface Entry {
+  key: string;
+  pr: PrParse;
+  git: GitParse;
+}
+
+/** The ref key and both parses. A descriptor without an id is malformed under one key per host. */
+function entry(serverId: string, descriptor: unknown): Entry {
   const id = isRecord(descriptor) && typeof descriptor.id === "string" ? descriptor.id : null;
-  return {
-    key: id === null ? JSON.stringify([serverId, null]) : workspaceKey(serverId, id),
-    result: id === null ? { kind: "malformed", reason: "workspace has no id" } : parsePr(descriptor),
-  };
+  if (id === null) {
+    const reason = "workspace has no id";
+    return {
+      key: JSON.stringify([serverId, null]),
+      pr: { kind: "malformed", reason },
+      git: { kind: "malformed", reason },
+    };
+  }
+  return { key: workspaceKey(serverId, id), pr: parsePr(descriptor), git: parseGit(descriptor) };
 }
 
 interface Draft {
   prs: Map<string, PrInfo>;
   malformed: Set<string>;
+  git: Map<string, GitInfo>;
+  gitMalformed: Set<string>;
 }
 
-function put(draft: Draft, key: string, result: PrParse, previous: HostPrs): void {
+function draftOf(host: HostPrs): Draft {
+  return {
+    prs: new Map(host.prs),
+    malformed: new Set(host.malformed),
+    git: new Map(host.git),
+    gitMalformed: new Set(host.gitMalformed),
+  };
+}
+
+function put(draft: Draft, { key, pr, git }: Entry, previous: HostPrs): void {
   draft.prs.delete(key);
   draft.malformed.delete(key);
-  if (result.kind === "malformed") draft.malformed.add(key);
-  else if (result.kind === "ok") {
+  if (pr.kind === "malformed") draft.malformed.add(key);
+  else if (pr.kind === "ok") {
     const old = previous.prs.get(key);
-    draft.prs.set(key, old && samePr(old, result.pr) ? old : result.pr);
+    draft.prs.set(key, old && samePr(old, pr.pr) ? old : pr.pr);
+  }
+  draft.git.delete(key);
+  draft.gitMalformed.delete(key);
+  if (git.kind === "malformed") draft.gitMalformed.add(key);
+  else {
+    const old = previous.git.get(key);
+    draft.git.set(key, old && sameGit(old, git.git) ? old : git.git);
   }
 }
 
@@ -227,20 +268,24 @@ export function snapshotHost(
   descriptors: readonly unknown[],
   previous: HostPrs = EMPTY_HOST,
 ): HostPrs {
-  const draft: Draft = { prs: new Map(), malformed: new Set() };
-  for (const descriptor of descriptors) {
-    const { key, result } = entry(serverId, descriptor);
-    put(draft, key, result, previous);
-  }
+  const draft = draftOf(EMPTY_HOST);
+  for (const descriptor of descriptors) put(draft, entry(serverId, descriptor), previous);
   return draft;
 }
 
-function unchanged(host: HostPrs, key: string, result: PrParse): boolean {
-  const old = host.prs.get(key);
-  const wasMalformed = host.malformed.has(key);
-  if (result.kind === "ok") return old !== undefined && !wasMalformed && samePr(old, result.pr);
-  if (result.kind === "none") return old === undefined && !wasMalformed;
-  return wasMalformed;
+function unchanged(host: HostPrs, { key, pr, git }: Entry): boolean {
+  const oldPr = host.prs.get(key);
+  const prBroken = host.malformed.has(key);
+  const samePrFamily =
+    pr.kind === "ok"
+      ? oldPr !== undefined && !prBroken && samePr(oldPr, pr.pr)
+      : pr.kind === "none"
+        ? oldPr === undefined && !prBroken
+        : prBroken;
+  if (!samePrFamily) return false;
+  const oldGit = host.git.get(key);
+  if (git.kind === "malformed") return host.gitMalformed.has(key);
+  return oldGit !== undefined && !host.gitMalformed.has(key) && sameGit(oldGit, git.git);
 }
 
 /** One added or changed workspace. Returns `host` itself when nothing it shows changed. */
@@ -261,33 +306,43 @@ export function upsertPage(
   let draft: Draft | null = null;
   const keys: string[] = [];
   for (const descriptor of descriptors) {
-    const { key, result } = entry(serverId, descriptor);
-    keys.push(key);
-    if (skip.has(key) || unchanged(draft ?? host, key, result)) continue;
-    draft ??= { prs: new Map(host.prs), malformed: new Set(host.malformed) };
-    put(draft, key, result, host);
+    const parsed = entry(serverId, descriptor);
+    keys.push(parsed.key);
+    if (skip.has(parsed.key) || unchanged(draft ?? host, parsed)) continue;
+    draft ??= draftOf(host);
+    put(draft, parsed, host);
   }
   return { host: draft ?? host, keys };
+}
+
+function hasKey(host: HostPrs, key: string): boolean {
+  return (
+    host.prs.has(key) || host.malformed.has(key) || host.git.has(key) || host.gitMalformed.has(key)
+  );
 }
 
 /** Drops every workspace whose key isn't in `keep`. Returns `host` itself when none is dropped. */
 export function pruneHost(host: HostPrs, keep: ReadonlySet<string>): HostPrs {
   const gone = (key: string) => !keep.has(key);
-  if (![...host.prs.keys()].some(gone) && ![...host.malformed].some(gone)) return host;
+  const keys = [...host.prs.keys(), ...host.malformed, ...host.git.keys(), ...host.gitMalformed];
+  if (!keys.some(gone)) return host;
   return {
     prs: new Map([...host.prs].filter(([key]) => keep.has(key))),
     malformed: new Set([...host.malformed].filter((key) => keep.has(key))),
+    git: new Map([...host.git].filter(([key]) => keep.has(key))),
+    gitMalformed: new Set([...host.gitMalformed].filter((key) => keep.has(key))),
   };
 }
 
 export function removeFromHost(host: HostPrs, serverId: string, id: string): HostPrs {
   const key = workspaceKey(serverId, id);
-  if (!host.prs.has(key) && !host.malformed.has(key)) return host;
-  const prs = new Map(host.prs);
-  const malformed = new Set(host.malformed);
-  prs.delete(key);
-  malformed.delete(key);
-  return { prs, malformed };
+  if (!hasKey(host, key)) return host;
+  const draft = draftOf(host);
+  draft.prs.delete(key);
+  draft.malformed.delete(key);
+  draft.git.delete(key);
+  draft.gitMalformed.delete(key);
+  return draft;
 }
 
 /** The workspace id a `workspace_update` payload is about, or null. */
@@ -316,6 +371,30 @@ export const FEED_MESSAGES: Record<FeedErrorKind, string> = {
   schema: "PR and CI status unavailable: Paseo’s workspace data changed. Folders still work.",
   connection:
     "PR and CI status unavailable: lost the connection to Paseo’s workspace data. Folders still work.",
+};
+
+/** A workspace-feed error as the queue modes tell them apart. */
+export type WorkspaceFeedError = "prSchema" | "gitSchema" | "connection";
+
+export const QUEUE_FEED_MESSAGES: Record<WorkspaceFeedError, string> = {
+  prSchema:
+    "PR and CI status unavailable: Paseo’s workspace data changed. The rest of this view still works.",
+  gitSchema:
+    "Git and script status unavailable: Paseo’s workspace data changed. Archive suggestions are off.",
+  connection:
+    "PR, git and script status unavailable: lost the connection to Paseo’s workspace data. The rest of this view still works.",
+};
+
+/** Folders, Focus and All open: PR schema, then connection; they ignore the git family. */
+export const VIEW_BAR_ORDER: readonly WorkspaceFeedError[] = ["prSchema", "connection"];
+
+/** Which error each queue mode's bar shows first. Schema wins over connection. */
+export const QUEUE_BAR_ORDER: Record<QueueMode, readonly WorkspaceFeedError[]> = {
+  inbox: ["prSchema", "connection"],
+  ship: ["prSchema", "gitSchema", "connection"],
+  runs: ["prSchema", "gitSchema", "connection"],
+  catchup: ["prSchema", "connection"],
+  cleanup: ["gitSchema", "prSchema", "connection"],
 };
 
 /** Schema changed wins over connection lost. */
@@ -360,21 +439,35 @@ export function retryDelay(attempt: number): number {
 // ------------------------------------------------------------------ feed store
 
 /**
- * Every online host's PRs plus the feed's error, outside React so each row can select its own
- * entry. While the feed is in error every row reads null and search gets no PR numbers, on
- * healthy hosts too, so the state stays legible.
+ * Every online host's PRs and git state plus each family's error, outside React so each row can
+ * select its own entry. While a family is in error every row reads null for it, on healthy hosts
+ * too, so the state stays legible; search gets no PR numbers while the PR family is in error.
  */
 export interface PrFeedStore {
   subscribe(listener: () => void): () => void;
-  /** The workspace's PR by ref key; null for every workspace while the feed is in error. */
+  /** The workspace's PR by ref key; null for every workspace while the PR family is in error. */
   pr(workspaceKey: string): PrInfo | null;
-  /** Workspace ref key → `#N` for search; empty while the feed is in error. */
+  /** Git and scripts by ref key; null for every workspace while the git family is in error. */
+  git(workspaceKey: string): GitInfo | null;
+  /** Every PR by ref key; empty while the PR family is in error. Same map until one changes. */
+  prs(): ReadonlyMap<string, PrInfo>;
+  /** Every workspace's git state; empty while the git family is in error. */
+  gits(): ReadonlyMap<string, GitInfo>;
+  /** Which families rows can read. Same object until one flips. */
+  health(): FeedHealth;
+  /** Workspace ref key → `#N` for search; empty while the PR family is in error. */
   searchText(): ReadonlyMap<string, string>;
+  /** The PR family's error, as Folders, Focus and All open see the feed. */
   status(): FeedStatus;
-  /** The error the bar shows, or null when healthy or dismissed for this error. */
+  /** The error the Folders, Focus and All open bar shows, or null when healthy or dismissed. */
   bar(): FeedErrorKind | null;
-  /** Hides the bar until the error kind changes or a recovery is followed by a new failure. */
-  dismiss(): void;
+  /** The first error in `order` that's active, or null when none is or it was dismissed. */
+  barFor(order: readonly WorkspaceFeedError[]): WorkspaceFeedError | null;
+  /**
+   * Hides the bar `order` shows until its error changes or a recovery is followed by a new
+   * failure. A connection error hides for every mode.
+   */
+  dismiss(order?: readonly WorkspaceFeedError[]): void;
   host(serverId: string): HostPrs;
   setHost(serverId: string, host: HostPrs): void;
   setFailing(serverId: string, failing: boolean): void;
@@ -384,7 +477,20 @@ export interface PrFeedStore {
   crash(): void;
 }
 
+export interface FeedHealth {
+  pr: boolean;
+  git: boolean;
+}
+
 const NO_TEXT: ReadonlyMap<string, string> = new Map();
+const NO_PRS: ReadonlyMap<string, PrInfo> = new Map();
+const NO_GIT: ReadonlyMap<string, GitInfo> = new Map();
+const HEALTH: Record<string, FeedHealth> = {
+  "true,true": { pr: true, git: true },
+  "true,false": { pr: true, git: false },
+  "false,true": { pr: false, git: true },
+  "false,false": { pr: false, git: false },
+};
 
 function sameText(text: ReadonlyMap<string, string>, prs: ReadonlyMap<string, PrInfo>): boolean {
   if (text.size !== prs.size) return false;
@@ -392,36 +498,78 @@ function sameText(text: ReadonlyMap<string, string>, prs: ReadonlyMap<string, Pr
   return true;
 }
 
+type Family = "pr" | "git";
+
 export function createPrFeedStore(): PrFeedStore {
   const hosts = new Map<string, HostPrs>();
   const failing = new Set<string>();
   const listeners = new Set<() => void>();
   let crashed = false;
   let merged = new Map<string, PrInfo>();
+  let mergedGit = new Map<string, GitInfo>();
   // Kept while the PR numbers stay the same, so CI ticks don't re-run a search.
   let text: ReadonlyMap<string, string> = NO_TEXT;
   let textStale = false;
-  let status: FeedStatus = { error: null, episode: 0, last: null };
-  let dismissed: number | null = null;
+  const status: Record<Family, FeedStatus> = {
+    pr: { error: null, episode: 0, last: null },
+    git: { error: null, episode: 0, last: null },
+  };
+  const dismissed: Record<Family, number | null> = { pr: null, git: null };
 
   const notify = () => {
     for (const listener of [...listeners]) listener();
   };
-  const changed = (prsChanged: boolean, recovery = true) => {
-    if (prsChanged) {
+  const changed = (hostsChanged: boolean, recovery = true) => {
+    if (hostsChanged) {
       merged = new Map();
-      for (const host of hosts.values()) for (const [key, pr] of host.prs) merged.set(key, pr);
+      mergedGit = new Map();
+      for (const host of hosts.values()) {
+        for (const [key, pr] of host.prs) merged.set(key, pr);
+        for (const [key, git] of host.git) mergedGit.set(key, git);
+      }
       textStale = true;
     }
-    const malformed = [...hosts.values()].some((host) => host.malformed.size > 0);
-    const next = nextFeedStatus(
-      status,
-      feedError({ malformed, failing: crashed || failing.size > 0 }),
-      recovery,
-    );
-    if (!prsChanged && next === status) return;
-    status = next;
+    const down = crashed || failing.size > 0;
+    const values = [...hosts.values()];
+    const next = {
+      pr: nextFeedStatus(
+        status.pr,
+        feedError({ malformed: values.some((host) => host.malformed.size > 0), failing: down }),
+        recovery,
+      ),
+      git: nextFeedStatus(
+        status.git,
+        feedError({ malformed: values.some((host) => host.gitMalformed.size > 0), failing: down }),
+        recovery,
+      ),
+    };
+    if (!hostsChanged && next.pr === status.pr && next.git === status.git) return;
+    status.pr = next.pr;
+    status.git = next.git;
     notify();
+  };
+
+  /** The first active error in `order` and the families it stands for. */
+  const shown = (order: readonly WorkspaceFeedError[]) => {
+    for (const kind of order) {
+      if (kind === "prSchema" && status.pr.error === "schema") return { kind, families: ["pr"] as Family[] };
+      if (kind === "gitSchema" && status.git.error === "schema")
+        return { kind, families: ["git"] as Family[] };
+      if (kind === "connection") {
+        const families = (["pr", "git"] as const).filter(
+          (family) => status[family].error === "connection",
+        );
+        if (families.length > 0) return { kind, families };
+      }
+    }
+    return null;
+  };
+  const barFor = (order: readonly WorkspaceFeedError[]): WorkspaceFeedError | null => {
+    const found = shown(order);
+    if (!found) return null;
+    return found.families.every((family) => dismissed[family] === status[family].episode)
+      ? null
+      : found.kind;
   };
 
   return {
@@ -431,20 +579,34 @@ export function createPrFeedStore(): PrFeedStore {
         listeners.delete(listener);
       };
     },
-    pr: (workspaceKey) => (status.error ? null : (merged.get(workspaceKey) ?? null)),
+    pr: (workspaceKey) => (status.pr.error ? null : (merged.get(workspaceKey) ?? null)),
+    git: (workspaceKey) => (status.git.error ? null : (mergedGit.get(workspaceKey) ?? null)),
+    prs: () => (status.pr.error ? NO_PRS : merged),
+    gits: () => (status.git.error ? NO_GIT : mergedGit),
+    health: () => HEALTH[`${status.pr.error === null},${status.git.error === null}`] as FeedHealth,
     searchText() {
-      if (status.error) return NO_TEXT;
+      if (status.pr.error) return NO_TEXT;
       if (textStale && !sameText(text, merged))
         text = new Map([...merged].map(([key, pr]) => [key, prSearchText(pr)]));
       textStale = false;
       return text;
     },
-    status: () => status,
-    bar: () => (dismissed === status.episode ? null : status.error),
-    dismiss() {
-      if (status.error === null || dismissed === status.episode) return;
-      dismissed = status.episode;
-      notify();
+    status: () => status.pr,
+    bar() {
+      const kind = barFor(VIEW_BAR_ORDER);
+      return kind === null ? null : kind === "prSchema" ? "schema" : "connection";
+    },
+    barFor,
+    dismiss(order = VIEW_BAR_ORDER) {
+      const found = shown(order);
+      if (!found) return;
+      let hid = false;
+      for (const family of found.families) {
+        if (dismissed[family] === status[family].episode) continue;
+        dismissed[family] = status[family].episode;
+        hid = true;
+      }
+      if (hid) notify();
     },
     host: (serverId) => hosts.get(serverId) ?? EMPTY_HOST,
     setHost(serverId, host) {

@@ -1848,7 +1848,7 @@ function FeedBar({
         accessibilityRole="button"
         accessibilityLabel="Dismiss"
         hitSlop={6}
-        onPress={store.dismiss}
+        onPress={() => store.dismiss()}
         style={(state) => ({
           width: compact ? 28 : 16,
           height: compact ? 28 : 16,
