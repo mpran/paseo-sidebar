@@ -42,7 +42,7 @@ const pullRequestSchema = z.object({
   isMerged: z.boolean(),
   isDraft: z.boolean().nullish(),
   checks: z.array(z.object({ status: z.string() })).nullish(),
-  checksStatus: z.enum(["none", "pending", "success", "failure"]).nullish(),
+  checksStatus: z.string().nullish(),
 });
 const runtimeSchema = z.object({ pullRequest: pullRequestSchema.nullish() }).nullish();
 
@@ -64,7 +64,10 @@ function prState(pr: PullRequest): PrState {
   return "closed";
 }
 
-/** Paseo's selectCheckSummary: checks when there are any, else the checksStatus summary. */
+/**
+ * Paseo's selectCheckSummary: checks when there are any, else the checksStatus summary. An
+ * unknown checksStatus reads as running, the way Paseo's mapCheckStatus treats unknown checks.
+ */
 function ciSummary(pr: PullRequest): CiSummary | null {
   const checks = pr.checks ?? [];
   if (checks.length > 0) {
@@ -84,10 +87,12 @@ function ciSummary(pr: PullRequest): CiSummary | null {
       return { state: "passed", counts: null };
     case "failure":
       return { state: "failed", counts: null };
-    case "pending":
-      return { state: "running", counts: null };
-    default:
+    case "none":
+    case null:
+    case undefined:
       return null;
+    default:
+      return { state: "running", counts: null };
   }
 }
 

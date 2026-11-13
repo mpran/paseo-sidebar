@@ -171,8 +171,15 @@ describe("CI summary", () => {
     expect(ci({ checksStatus: "pending", checks: [] })).toEqual({ state: "running", counts: null });
   });
 
+  it("treats an unknown checksStatus as running instead of malformed", () => {
+    expect(parsePr(withPr({ checksStatus: "neutral" })).kind).toBe("ok");
+    expect(ci({ checksStatus: "neutral" })).toEqual({ state: "running", counts: null });
+    expect(parsePr(withPr({ checksStatus: 3 })).kind).toBe("malformed");
+  });
+
   it("is null for none or absent", () => {
     expect(ci({ checksStatus: "none" })).toBeNull();
+    expect(ci({ checksStatus: null })).toBeNull();
     expect(ci({})).toBeNull();
   });
 });
