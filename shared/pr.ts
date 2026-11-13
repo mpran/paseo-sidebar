@@ -20,12 +20,21 @@ export interface CiSummary {
   counts: CiCounts | null;
 }
 
+export type ReviewDecision = "approved" | "changes_requested" | "pending";
+export type Mergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+
 export interface PrInfo {
   number: number;
   url: string;
   title: string;
   state: PrState;
   ci: CiSummary | null;
+  review: ReviewDecision | null;
+  mergeable: Mergeable | null;
+  /** The base branch name, or null when the forge doesn't say. */
+  baseRef: string | null;
+  /** Failing check names in descriptor order, without repeats. */
+  failing: readonly string[];
 }
 
 export type PrParse =
@@ -41,8 +50,15 @@ const pullRequestSchema = z.object({
   state: z.string(),
   isMerged: z.boolean(),
   isDraft: z.boolean().nullish(),
-  checks: z.array(z.object({ status: z.string() })).nullish(),
+  checks: z.array(z.object({ name: z.string().optional(), status: z.string() })).nullish(),
   checksStatus: z.string().nullish(),
+  baseRefName: z.string().nullish(),
+  // Paseo's own schema catches an unknown mergeable as UNKNOWN; a review it doesn't know is none.
+  mergeable: z
+    .enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"])
+    .nullish()
+    .catch("UNKNOWN"),
+  reviewDecision: z.enum(["approved", "changes_requested", "pending"]).nullish().catch(null),
 });
 const runtimeSchema = z.object({ pullRequest: pullRequestSchema.nullish() }).nullish();
 
@@ -96,6 +112,13 @@ function ciSummary(pr: PullRequest): CiSummary | null {
   }
 }
 
+function failingChecks(pr: PullRequest): string[] {
+  const names = new Set<string>();
+  for (const check of pr.checks ?? [])
+    if (check.status === "failure" && check.name !== undefined) names.add(check.name);
+  return [...names];
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -120,6 +143,10 @@ export function parsePr(descriptor: unknown): PrParse {
       title: pr.title,
       state: prState(pr),
       ci: ciSummary(pr),
+      review: pr.reviewDecision ?? null,
+      mergeable: pr.mergeable ?? null,
+      baseRef: pr.baseRefName ?? null,
+      failing: failingChecks(pr),
     },
   };
 }
@@ -141,7 +168,12 @@ export function samePr(left: PrInfo, right: PrInfo): boolean {
     left.url === right.url &&
     left.title === right.title &&
     left.state === right.state &&
-    sameCi(left.ci, right.ci)
+    sameCi(left.ci, right.ci) &&
+    left.review === right.review &&
+    left.mergeable === right.mergeable &&
+    left.baseRef === right.baseRef &&
+    left.failing.length === right.failing.length &&
+    left.failing.every((name, index) => name === right.failing[index])
   );
 }
 

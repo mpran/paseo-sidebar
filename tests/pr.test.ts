@@ -18,6 +18,7 @@ import {
   prTooltip,
   removeFromHost,
   retryDelay,
+  samePr,
   snapshotHost,
   updateWorkspaceId,
   upsertHost,
@@ -72,6 +73,10 @@ describe("parsePr", () => {
       title: "WN-143: carrier rate import",
       state: "open",
       ci: null,
+      review: null,
+      mergeable: null,
+      baseRef: "main",
+      failing: [],
     });
   });
 
@@ -136,6 +141,63 @@ describe("parsePr", () => {
   });
 });
 
+describe("parsePr: merge gates", () => {
+  it("reads the review decision", () => {
+    expect(ok(withPr({ reviewDecision: "approved" })).review).toBe("approved");
+    expect(ok(withPr({ reviewDecision: "changes_requested" })).review).toBe("changes_requested");
+    expect(ok(withPr({ reviewDecision: "pending" })).review).toBe("pending");
+    expect(ok(withPr({ reviewDecision: null })).review).toBeNull();
+    expect(ok(withPr()).review).toBeNull();
+  });
+
+  it("reads an unknown review decision as none", () => {
+    expect(ok(withPr({ reviewDecision: "dismissed" })).review).toBeNull();
+  });
+
+  it("reads mergeable: absent is null, an unknown value is UNKNOWN as Paseo's catch", () => {
+    expect(ok(withPr()).mergeable).toBeNull();
+    expect(ok(withPr({ mergeable: "MERGEABLE" })).mergeable).toBe("MERGEABLE");
+    expect(ok(withPr({ mergeable: "CONFLICTING" })).mergeable).toBe("CONFLICTING");
+    expect(ok(withPr({ mergeable: "UNKNOWN" })).mergeable).toBe("UNKNOWN");
+    expect(ok(withPr({ mergeable: "BLOCKED" })).mergeable).toBe("UNKNOWN");
+    expect(ok(withPr({ mergeable: null })).mergeable).toBeNull();
+  });
+
+  it("reads the base branch, null when absent", () => {
+    expect(ok(withPr({ baseRefName: "develop" })).baseRef).toBe("develop");
+    expect(ok(withPr({ baseRefName: undefined })).baseRef).toBeNull();
+    expect(parsePr(withPr({ baseRefName: 3 })).kind).toBe("malformed");
+  });
+
+  it("lists failing check names in descriptor order without repeats", () => {
+    const checks = [
+      { name: "lint", status: "failure", url: null },
+      { name: "build", status: "success", url: null },
+      { name: "test", status: "failure", url: null },
+      { name: "lint", status: "failure", url: null },
+      { status: "failure", url: null },
+    ];
+    expect(ok(withPr({ checks })).failing).toEqual(["lint", "test"]);
+    expect(ok(withPr({ checksStatus: "failure" })).failing).toEqual([]);
+    expect(parsePr(withPr({ checks: [{ name: 3, status: "failure" }] })).kind).toBe("malformed");
+  });
+});
+
+describe("samePr: merge gates", () => {
+  const base = ok(withPr());
+  it("tells apart each new field", () => {
+    expect(samePr(base, ok(withPr()))).toBe(true);
+    expect(samePr(base, ok(withPr({ reviewDecision: "approved" })))).toBe(false);
+    expect(samePr(base, ok(withPr({ mergeable: "CONFLICTING" })))).toBe(false);
+    expect(samePr(base, ok(withPr({ baseRefName: "develop" })))).toBe(false);
+    const failing = (names: string[]) =>
+      ok(withPr({ checks: names.map((name) => ({ name, status: "failure", url: null })) }));
+    expect(samePr(failing(["a"]), failing(["a"]))).toBe(true);
+    expect(samePr(failing(["a"]), failing(["b"]))).toBe(false);
+    expect(samePr(failing(["a"]), failing(["a", "b"]))).toBe(false);
+  });
+});
+
 describe("CI summary", () => {
   const ci = (fields: Record<string, unknown>) => ok(withPr(fields)).ci;
 
@@ -193,6 +255,10 @@ describe("text", () => {
     title: "Carrier rate import",
     state: "draft",
     ci: null,
+    review: null,
+    mergeable: null,
+    baseRef: null,
+    failing: [],
     ...fields,
   });
 
