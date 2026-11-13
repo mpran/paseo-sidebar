@@ -461,7 +461,7 @@ export interface PrFeedStore {
   status(): FeedStatus;
   /** The error the Folders, Focus and All open bar shows, or null when healthy or dismissed. */
   bar(): FeedErrorKind | null;
-  /** The first error in `order` that's active, or null when none is or it was dismissed. */
+  /** The first error in `order` that's active and not dismissed, or null when there is none. */
   barFor(order: readonly WorkspaceFeedError[]): WorkspaceFeedError | null;
   /**
    * Hides the bar `order` shows until its error changes or a recovery is followed by a new
@@ -549,27 +549,27 @@ export function createPrFeedStore(): PrFeedStore {
     notify();
   };
 
-  /** The first active error in `order` and the families it stands for. */
-  const shown = (order: readonly WorkspaceFeedError[]) => {
+  /** The families in a connection error; an order without the git family ignores it. */
+  const connection = (git: boolean): Family[] =>
+    (git ? (["pr", "git"] as const) : (["pr"] as const)).filter(
+      (family) => status[family].error === "connection",
+    );
+  /** The families an active error of `kind` stands for, or null when it isn't active. */
+  const families = (kind: WorkspaceFeedError, git: boolean): Family[] | null => {
+    if (kind === "prSchema") return status.pr.error === "schema" ? ["pr"] : null;
+    if (kind === "gitSchema") return status.git.error === "schema" ? ["git"] : null;
+    const down = connection(git);
+    return down.length > 0 ? down : null;
+  };
+  /** The first active error in `order` that isn't dismissed. */
+  const barFor = (order: readonly WorkspaceFeedError[]): WorkspaceFeedError | null => {
+    const git = order.includes("gitSchema");
     for (const kind of order) {
-      if (kind === "prSchema" && status.pr.error === "schema") return { kind, families: ["pr"] as Family[] };
-      if (kind === "gitSchema" && status.git.error === "schema")
-        return { kind, families: ["git"] as Family[] };
-      if (kind === "connection") {
-        const families = (["pr", "git"] as const).filter(
-          (family) => status[family].error === "connection",
-        );
-        if (families.length > 0) return { kind, families };
-      }
+      const found = families(kind, git);
+      if (found && !found.every((family) => dismissed[family] === status[family].episode))
+        return kind;
     }
     return null;
-  };
-  const barFor = (order: readonly WorkspaceFeedError[]): WorkspaceFeedError | null => {
-    const found = shown(order);
-    if (!found) return null;
-    return found.families.every((family) => dismissed[family] === status[family].episode)
-      ? null
-      : found.kind;
   };
 
   return {
@@ -598,15 +598,12 @@ export function createPrFeedStore(): PrFeedStore {
     },
     barFor,
     dismiss(order = VIEW_BAR_ORDER) {
-      const found = shown(order);
-      if (!found) return;
-      let hid = false;
-      for (const family of found.families) {
-        if (dismissed[family] === status[family].episode) continue;
-        dismissed[family] = status[family].episode;
-        hid = true;
-      }
-      if (hid) notify();
+      const kind = barFor(order);
+      if (kind === null) return;
+      // A connection error is one for every family, so it hides for every mode.
+      const hide = kind === "connection" ? connection(true) : (families(kind, true) ?? []);
+      for (const family of hide) dismissed[family] = status[family].episode;
+      notify();
     },
     host: (serverId) => hosts.get(serverId) ?? EMPTY_HOST,
     setHost(serverId, host) {

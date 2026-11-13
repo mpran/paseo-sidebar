@@ -194,6 +194,26 @@ describe("feed store: families", () => {
     expect(store.barFor(QUEUE_BAR_ORDER.cleanup)).toBe("gitSchema");
   });
 
+  it("shows the next error in Ship and Runs order once the first is dismissed", () => {
+    const store = loaded();
+    store.setHost("mac", upsertHost(store.host("mac"), "mac", badPr("w1")));
+    store.setHost("mac", upsertHost(store.host("mac"), "mac", badGit("w2")));
+    store.dismiss(QUEUE_BAR_ORDER.ship);
+    expect(store.barFor(QUEUE_BAR_ORDER.ship)).toBe("gitSchema");
+    expect(store.barFor(QUEUE_BAR_ORDER.runs)).toBe("gitSchema");
+    store.dismiss(QUEUE_BAR_ORDER.ship);
+    expect(store.barFor(QUEUE_BAR_ORDER.ship)).toBeNull();
+    expect(store.barFor(QUEUE_BAR_ORDER.cleanup)).toBeNull();
+  });
+
+  it("keeps the Folders bar hidden after its PR schema error is dismissed and the git family loses its connection", () => {
+    const store = loaded();
+    store.setHost("mac", upsertHost(store.host("mac"), "mac", badPr("w1")));
+    store.dismiss();
+    store.setFailing("mac", true);
+    expect(store.bar()).toBeNull();
+  });
+
   it("has the queue bar texts", () => {
     expect(QUEUE_FEED_MESSAGES).toEqual({
       prSchema:
