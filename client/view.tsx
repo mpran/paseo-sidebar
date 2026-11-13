@@ -10,7 +10,13 @@ import {
   Text,
   View,
 } from "react-native";
-import { type Confirmation, archiveConfirmation, deleteFolderConfirmation } from "../shared/confirm";
+import {
+  type Confirmation,
+  archiveConfirmation,
+  archiveConfirmationFor,
+  branchDeletedConfirmation,
+  deleteFolderConfirmation,
+} from "../shared/confirm";
 import { type DragSubject, dropVerdict } from "../shared/drop";
 import type { Size } from "../shared/geometry";
 import { type NavKey, POINTER_FOCUS_MS, focusFromKeyboard, navigate } from "../shared/keyboard";
@@ -968,12 +974,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                 show({ message: `Couldn't copy the branch: ${message(error)}`, error: true }),
             );
           } else if (action === "archive") {
-            // Ship's Landed rows know what archiving would lose.
-            const queued = workspace.queue?.action;
-            const reasons = queued?.id === "archive" ? queued.reasons : [];
+            // Queue rows know what archiving would lose.
+            const risk = workspace.queue?.risk ?? null;
             next(() =>
               setConfirm({
-                confirmation: archiveConfirmation(workspace.title, reasons),
+                confirmation: archiveConfirmationFor(workspace.title, risk),
                 key: row.key,
                 keyboard,
                 focusAfter: row.parentKey,
@@ -1169,7 +1174,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         }
         case "archive":
           setConfirm({
-            confirmation: archiveConfirmation(workspace.title, action.reasons),
+            confirmation: action.branchDeleted
+              ? branchDeletedConfirmation(workspace.title)
+              : archiveConfirmation(workspace.title, action.reasons),
             key: row.key,
             keyboard: false,
             focusAfter: null,

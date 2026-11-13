@@ -1,6 +1,6 @@
 import type { AgentDetail, QueueFields } from "./entities";
 import { sameValue } from "./equal";
-import { type GitInfo, unpushed } from "./git";
+import { type ArchiveRisk, type GitInfo, archiveRisk, unpushed } from "./git";
 import type { FeedHealth, PrInfo } from "./pr";
 import {
   OPEN_PR_PROMPT,
@@ -173,6 +173,7 @@ function shipRow(context: Context, workspace: WorkspaceInfo, section: ShipSectio
   let line2: LinePart[];
   let line3: QueueRow["line3"] = null;
   let action: QueueAction | null = null;
+  let risk: ArchiveRisk | null = null;
   switch (section) {
     case "merge":
       line2 = [
@@ -210,9 +211,10 @@ function shipRow(context: Context, workspace: WorkspaceInfo, section: ShipSectio
     case "landed": {
       const parts: LinePart[] = pr ? [{ kind: "pr", pr, words: false }, text(pr.state)] : [];
       if (input.health.git) {
-        const work = unpushed(git);
-        const reasons = work.unknown ? [...work.reasons, "git status unknown"] : work.reasons;
-        if (reasons.length > 0)
+        risk = archiveRisk(pr?.state === "merged", git);
+        const { reasons, branchDeleted } = risk;
+        if (branchDeleted) parts.push(text("remote branch deleted"));
+        else if (reasons.length > 0)
           parts.push(
             { kind: "glyph", icon: "TriangleAlert", tone: "warning", text: null, tooltip: "Holds work" },
             text(reasons.join(", ")),
@@ -223,6 +225,7 @@ function shipRow(context: Context, workspace: WorkspaceInfo, section: ShipSectio
           icon: null,
           kind: reasons.length > 0 ? "danger" : "default",
           reasons,
+          ...(branchDeleted ? { branchDeleted: true as const } : {}),
         };
       }
       line2 = tail(parts);
@@ -230,7 +233,7 @@ function shipRow(context: Context, workspace: WorkspaceInfo, section: ShipSectio
     }
   }
   const tooltip = [lineText(line2), line3?.text ?? null].filter((line) => line).join("\n");
-  return { line2, line3, action, tooltip };
+  return { line2, line3, action, tooltip, ...(risk ? { risk } : {}) };
 }
 
 /**
@@ -245,7 +248,10 @@ function heldRow(
 ): QueueRow {
   const row = shipRow(context, workspace, section);
   if (current === section) return row;
-  return { ...row, action: current === null ? null : shipRow(context, workspace, current).action };
+  const { risk: _held, ...rest } = row;
+  if (current === null) return { ...rest, action: null };
+  const now = shipRow(context, workspace, current);
+  return { ...rest, action: now.action, ...(now.risk ? { risk: now.risk } : {}) };
 }
 
 export interface ShipResult {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   archiveAllConfirmation,
   archiveConfirmation,
+  archiveConfirmationFor,
   branchDeletedConfirmation,
   deleteFolderConfirmation,
   killConfirmation,
@@ -102,5 +103,15 @@ describe("killConfirmation", () => {
       confirmLabel: "Kill",
     });
     expect(killConfirmation(1, "Fix login").title).toBe("Kill 1 terminal in “Fix login”?");
+  });
+});
+
+describe("archiveConfirmationFor", () => {
+  it("picks the confirmation for what archiving risks", () => {
+    expect(archiveConfirmationFor("A", { reasons: [], branchDeleted: true })).toEqual(branchDeletedConfirmation("A"));
+    expect(archiveConfirmationFor("A", { reasons: ["uncommitted changes"], branchDeleted: false })).toEqual(
+      archiveConfirmation("A", ["uncommitted changes"]),
+    );
+    expect(archiveConfirmationFor("A", null)).toEqual(archiveConfirmation("A"));
   });
 });

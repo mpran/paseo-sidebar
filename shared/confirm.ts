@@ -79,3 +79,12 @@ export function killConfirmation(terminals: number, workspaceName: string): Conf
     confirmLabel: "Kill",
   };
 }
+
+/** The single archive confirmation for what archiving risks; null when the row doesn't know. */
+export function archiveConfirmationFor(
+  workspaceName: string,
+  risk: { reasons: readonly string[]; branchDeleted: boolean } | null,
+): Confirmation {
+  if (risk?.branchDeleted) return branchDeletedConfirmation(workspaceName);
+  return archiveConfirmation(workspaceName, risk?.reasons ?? []);
+}

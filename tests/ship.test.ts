@@ -571,10 +571,10 @@ describe("Ship rows", () => {
 });
 
 describe("Landed holds work", () => {
-  const landed = (gitInfo: GitInfo) => {
+  const landed = (gitInfo: GitInfo, state: "merged" | "closed" = "closed") => {
     const workspace = ws("w", "docksnap");
     const { sections } = shipSections(
-      shipInput([workspace], { prs: { w: pr({ state: "merged" }) }, gits: { w: gitInfo } }),
+      shipInput([workspace], { prs: { w: pr({ state }) }, gits: { w: gitInfo } }),
       [],
     );
     const queue = row(sections, "landed");
@@ -596,6 +596,44 @@ describe("Landed holds work", () => {
   it("lists uncommitted changes, and unknown counts after them", () => {
     expect(landed(git(true, null, null))).toEqual(["uncommitted changes", "git status unknown"]);
     expect(landed(git(true, 0))).toEqual(["uncommitted changes"]);
+  });
+
+  it("ignores commits ahead of the base on a merged PR whose upstream is gone, but not a dirty tree", () => {
+    expect(landed(git(false, null, 3), "merged")).toEqual([]);
+    expect(landed(git(true, null, 3), "merged")).toEqual(["uncommitted changes"]);
+    expect(landed(git(null, null, 3), "merged")).toEqual(["git status unknown"]);
+    expect(landed(git(false, 2), "merged")).toEqual(["2 commits not pushed"]);
+  });
+});
+
+describe("Landed with the remote branch deleted", () => {
+  it("says remote branch deleted and archives with that confirmation", () => {
+    const workspace = ws("w", "docksnap");
+    const { sections } = shipSections(
+      shipInput([workspace], { prs: { w: pr({ state: "merged" }) }, gits: { w: git(false, null, 3) } }),
+      [],
+    );
+    const queue = row(sections, "landed");
+    expect(lineText(queue.line2)).toBe("#412 merged remote branch deleted · docksnap");
+    expect(queue.line2.some((part) => part.kind === "glyph")).toBe(false);
+    expect(queue.action).toEqual({
+      id: "archive",
+      label: "Archive",
+      icon: null,
+      kind: "default",
+      reasons: [],
+      branchDeleted: true,
+    });
+    expect(queue.risk).toEqual({ reasons: [], branchDeleted: true });
+  });
+
+  it("gives the row menu the risk of every Landed row", () => {
+    const workspace = ws("w", "docksnap");
+    const { sections } = shipSections(
+      shipInput([workspace], { prs: { w: pr({ state: "closed" }) }, gits: { w: git(true, 0) } }),
+      [],
+    );
+    expect(row(sections, "landed").risk).toEqual({ reasons: ["uncommitted changes"], branchDeleted: false });
   });
 });
 

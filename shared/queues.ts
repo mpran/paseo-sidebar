@@ -1,3 +1,4 @@
+import type { ArchiveRisk } from "./git";
 import type { QueueMode } from "./layout";
 import type { CiSummary, PrInfo } from "./pr";
 import { ciTooltip } from "./pr";
@@ -38,6 +39,8 @@ export type QueueAction =
       kind: ActionKind;
       /** Why archiving loses work; empty when it doesn't. */
       reasons: readonly string[];
+      /** A merged PR whose remote branch is gone: its own confirmation. */
+      branchDeleted?: true;
     };
 
 export interface QueueRow {
@@ -45,6 +48,8 @@ export interface QueueRow {
   /** A third line, e.g. Blocked's reasons in the danger colour. */
   line3: { text: string; tone: Tone } | null;
   action: QueueAction | null;
+  /** What archiving from the row menu risks, for its confirmation; unset when unknown. */
+  risk?: ArchiveRisk;
   /** Lines 2 and 3 as plain text, the row tooltip in Compact. */
   tooltip: string;
 }
