@@ -1,4 +1,4 @@
-import type { ViewMode, ViewPrefs } from "./layout";
+import { BUILT_MODES, type ViewMode, type ViewPrefs, isQueueMode } from "./layout";
 import { type PrState, prStateLabel } from "./pr";
 
 export type MenuAction =
@@ -140,36 +140,64 @@ export type ChoiceEntry =
       set: Partial<ViewPrefs>;
     };
 
-const MODES: readonly { mode: ViewMode; label: string; icon: string; hint: string }[] = [
+interface ModeItem {
+  mode: ViewMode;
+  label: string;
+  icon: string;
+  hint: string;
+}
+
+const VIEWS: readonly ModeItem[] = [
   { mode: "folders", label: "Folders", icon: "Folder", hint: "Your folder tree" },
   { mode: "focus", label: "Focus", icon: "Target", hint: "What needs you, then your folders" },
   { mode: "open", label: "All open", icon: "List", hint: "Every open workspace, grouped" },
 ];
 
+const ALL_QUEUES: readonly ModeItem[] = [
+  { mode: "inbox", label: "Inbox", icon: "Inbox", hint: "Requests waiting on you, answer in place" },
+  { mode: "ship", label: "Ship", icon: "GitMerge", hint: "PRs by what stands between them and merge" },
+  {
+    mode: "runs",
+    label: "Runs",
+    icon: "Workflow",
+    hint: "Coordinator runs: progress and the worker holding each up",
+  },
+  { mode: "catchup", label: "Catch up", icon: "History", hint: "What changed since you last cleared it" },
+  {
+    mode: "cleanup",
+    label: "Cleanup",
+    icon: "Archive",
+    hint: "What can be archived, and what still holds work",
+  },
+];
+
+/** Queue modes not built yet stay out of the menu. */
+const QUEUES = ALL_QUEUES.filter((item) => BUILT_MODES.includes(item.mode));
+
 export function modeLabel(mode: ViewMode): { label: string; icon: string } {
-  const found = MODES.find((item) => item.mode === mode) ?? MODES[0]!;
+  const found = [...VIEWS, ...QUEUES].find((item) => item.mode === mode) ?? VIEWS[0]!;
   return { label: found.label, icon: found.icon };
 }
 
+/** "View": Folders, Focus, All open; then "Queues": the queue modes this build has. */
 export function modeMenu(current: ViewMode): ChoiceEntry[] {
-  return [
-    { type: "header", label: "View" },
-    ...MODES.map(
-      (item): ChoiceEntry => ({
-        type: "choice",
-        label: item.label,
-        hint: item.hint,
-        icon: item.mode === current ? "Check" : item.icon,
-        checked: item.mode === current,
-        set: { mode: item.mode },
-      }),
-    ),
-  ];
+  const choice = (item: ModeItem): ChoiceEntry => ({
+    type: "choice",
+    label: item.label,
+    hint: item.hint,
+    icon: item.mode === current ? "Check" : item.icon,
+    checked: item.mode === current,
+    set: { mode: item.mode },
+  });
+  const entries: ChoiceEntry[] = [{ type: "header", label: "View" }, ...VIEWS.map(choice)];
+  if (QUEUES.length > 0)
+    entries.push(separator as ChoiceEntry, { type: "header", label: "Queues" }, ...QUEUES.map(choice));
+  return entries;
 }
 
 /**
- * Display choices for the current mode. Folder status needs folder rows, so All open leaves it
- * out; touch layouts ignore density, so they leave that out.
+ * Display choices for the current mode. Folder status needs folder rows, so All open and the
+ * queues leave it out; touch layouts ignore density, so they leave that out.
  */
 export function displayMenu(prefs: ViewPrefs, touch: boolean): ChoiceEntry[] {
   const radio = <K extends keyof ViewPrefs>(
@@ -186,7 +214,7 @@ export function displayMenu(prefs: ViewPrefs, touch: boolean): ChoiceEntry[] {
     set: { [key]: value } as Partial<ViewPrefs>,
   });
   const groups: ChoiceEntry[][] = [];
-  if (prefs.mode !== "open")
+  if (prefs.mode !== "open" && !isQueueMode(prefs.mode))
     groups.push([
       { type: "header", label: "Folder status" },
       radio("Dot", "folderStatus", "dot", "Most urgent status, on collapsed rows"),

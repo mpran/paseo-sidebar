@@ -5,6 +5,7 @@ import {
   type MenuEntry,
   displayMenu,
   menuFor,
+  modeLabel,
   modeMenu,
   touchMenus,
 } from "../shared/menu-items";
@@ -139,8 +140,35 @@ const summary = (entries: ChoiceEntry[]) =>
   );
 
 describe("modeMenu", () => {
-  it("lists the three modes and checks the current one", () => {
-    expect(summary(modeMenu("focus"))).toEqual(["# View", " Folders", "*Focus", " All open"]);
+  it("lists the views, then the built queues, and checks the current one", () => {
+    expect(summary(modeMenu("focus"))).toEqual([
+      "# View",
+      " Folders",
+      "*Focus",
+      " All open",
+      "—",
+      "# Queues",
+      " Ship",
+    ]);
+  });
+
+  it("offers Ship with its icon and hint, and checks it when current", () => {
+    expect(modeMenu("ship").at(-1)).toEqual({
+      type: "choice",
+      label: "Ship",
+      hint: "PRs by what stands between them and merge",
+      icon: "Check",
+      checked: true,
+      set: { mode: "ship" },
+    });
+    expect(modeMenu("folders").at(-1)).toMatchObject({ icon: "GitMerge", checked: false });
+    expect(modeLabel("ship")).toEqual({ label: "Ship", icon: "GitMerge" });
+  });
+
+  it("leaves out queues this build hasn't built", () => {
+    const labels = summary(modeMenu("folders"));
+    for (const label of ["Inbox", "Runs", "Catch up", "Cleanup"])
+      expect(labels).not.toContain(` ${label}`);
   });
 
   it("swaps the current mode's icon for a check and sets the mode", () => {
@@ -193,6 +221,18 @@ describe("displayMenu", () => {
       " Comfortable",
       "*Compact",
     ]);
+  });
+
+  it("offers only density in Ship", () => {
+    expect(summary(displayMenu(prefs({ mode: "ship" }), false))).toEqual([
+      "# Density",
+      "*Comfortable",
+      " Compact",
+    ]);
+  });
+
+  it("is empty in Ship on touch, so the Display button hides", () => {
+    expect(displayMenu(prefs({ mode: "ship" }), true)).toEqual([]);
   });
 
   it("leaves out density on touch layouts, which ignore it", () => {
