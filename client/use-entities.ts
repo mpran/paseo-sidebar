@@ -1,4 +1,5 @@
 import {
+  type AgentRef,
   type ProjectRef,
   type WorkspaceRef,
   useAgents,
@@ -7,10 +8,13 @@ import {
 } from "@getpaseo/plugin/client";
 import { useMemo } from "react";
 import {
+  type AgentDetail,
   decodeAgent,
+  decodeAgentDetail,
   decodeAgentTitles,
   decodeWorkspace,
   encodeAgent,
+  encodeAgentDetail,
   encodeAgentTitle,
   encodeWorkspace,
   hasSearchableTitle,
@@ -106,4 +110,34 @@ export function useAgentTitles(enabled: boolean): ReadonlyMap<string, readonly s
     groupBy: (agent) => ({ key: agent.ref.key, title: encodeAgentTitle(agent) }),
   });
   return useMemo(() => (groups.length === 0 ? NO_TITLES : decodeAgentTitles(groups)), [groups]);
+}
+
+export interface AgentDetails {
+  agents: readonly AgentDetail[];
+  refs: ReadonlyMap<string, AgentRef>;
+}
+
+const NO_DETAILS: AgentDetails = { agents: [], refs: new Map() };
+
+/**
+ * Every agent's status and attention, for picking where a prompt goes. Off unless `enabled`:
+ * the hook then matches nothing, so agent activity doesn't re-render the other modes.
+ */
+export function useAgentDetails(enabled: boolean): AgentDetails {
+  const groups = useAgents({
+    where: () => enabled,
+    groupBy: (agent) => ({ key: agent.ref.key, title: encodeAgentDetail(agent) }),
+  });
+  return useMemo(() => {
+    if (groups.length === 0) return NO_DETAILS;
+    const agents: AgentDetail[] = [];
+    const refs = new Map<string, AgentRef>();
+    for (const group of groups) {
+      const ref = group.items[0];
+      if (!ref || group.title === null) continue;
+      agents.push(decodeAgentDetail(group.key, group.title));
+      refs.set(group.key, ref);
+    }
+    return { agents, refs };
+  }, [groups]);
 }

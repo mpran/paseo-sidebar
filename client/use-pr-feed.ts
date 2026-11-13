@@ -8,7 +8,14 @@ import {
   useEffect,
   useSyncExternalStore,
 } from "react";
-import type { FeedErrorKind, PrFeedStore, PrInfo } from "../shared/pr";
+import type { GitInfo } from "../shared/git";
+import type {
+  FeedErrorKind,
+  FeedHealth,
+  PrFeedStore,
+  PrInfo,
+  WorkspaceFeedError,
+} from "../shared/pr";
 import { createHostFeedController } from "../shared/pr-feed";
 
 // PR and CI status come from the raw workspace descriptors of each online host, outside the
@@ -35,6 +42,34 @@ export function usePr(workspaceKey: string | null): PrInfo | null {
 /** The error the PR feed bar shows, or null. */
 export function useFeedBar(store: PrFeedStore): FeedErrorKind | null {
   return useSyncExternalStore(store.subscribe, store.bar);
+}
+
+/** The error a queue mode's bar shows, first in `order`, or null. */
+export function useFeedBarFor(
+  store: PrFeedStore,
+  order: readonly WorkspaceFeedError[],
+): WorkspaceFeedError | null {
+  return useSyncExternalStore(store.subscribe, () => store.barFor(order));
+}
+
+const NO_PRS: ReadonlyMap<string, PrInfo> = new Map();
+const NO_GIT: ReadonlyMap<string, GitInfo> = new Map();
+const ALL_HEALTHY: FeedHealth = { pr: true, git: true };
+
+/**
+ * Every PR and git state with each family's health, for a queue that sorts by them. Off while
+ * `enabled` is false, so feed updates don't re-render other modes.
+ */
+export function useFeedData(
+  store: PrFeedStore,
+  enabled: boolean,
+): { prs: ReadonlyMap<string, PrInfo>; gits: ReadonlyMap<string, GitInfo>; health: FeedHealth } {
+  const prs = useSyncExternalStore(store.subscribe, () => (enabled ? store.prs() : NO_PRS));
+  const gits = useSyncExternalStore(store.subscribe, () => (enabled ? store.gits() : NO_GIT));
+  const health = useSyncExternalStore(store.subscribe, () =>
+    enabled ? store.health() : ALL_HEALTHY,
+  );
+  return { prs, gits, health };
 }
 
 /** PR numbers for search, off while the query is empty so PR updates don't re-render the view. */
