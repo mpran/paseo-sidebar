@@ -21,7 +21,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { DragSubject } from "../shared/drop";
-import type { LinePart, QueueAction } from "../shared/queues";
+import type { LinePart, QueueAction, Tone } from "../shared/queues";
 import {
   type CiSummary,
   type PrInfo,
@@ -320,6 +320,11 @@ export interface RowProps {
   flash: boolean;
   /** A queue row's action call is running: spinner, buttons disabled. */
   busy?: boolean;
+  /**
+   * A request row's answer: the pressed button spins while its call runs; every button stays
+   * disabled until the feed drops the request.
+   */
+  answering?: { index: number; done: boolean } | null;
 }
 
 function plural(count: number, word: string): string {
@@ -345,6 +350,7 @@ function accessibleLabel(
     case "workspace": {
       const node = row.node;
       const parts = [node.title, node.indicatorLabel ?? node.indicator];
+      if (node.queue?.title) parts.unshift(node.queue.title);
       if (node.detail?.context) parts.push(node.detail.context);
       else if (node.branch) parts.push(`branch ${node.branch}`);
       if (node.projectName) parts.push(`project ${node.projectName}`);
@@ -530,6 +536,7 @@ export const Row = memo(function Row({
   counts,
   flash,
   busy = false,
+  answering = null,
 }: RowProps) {
   const env = useRowEnvironment();
   const { theme, compact, touch } = env;
@@ -587,8 +594,8 @@ export const Row = memo(function Row({
   const pr = usePr(workspace?.workspaceKey ?? null);
   const detail = workspace?.detail ?? null;
   const queue = workspace?.queue ?? null;
-  // One line per workspace: Display → Compact, desktop only.
-  const dense = workspace !== null && env.dense;
+  // One line per workspace: Display → Compact, desktop only. Request rows keep their text.
+  const dense = workspace !== null && env.dense && !queue?.fixed;
   // Compact queue rows drop lines 2 and 3; their text becomes the tooltip.
   const queueTooltip = dense && queue && !touch ? queue.tooltip : null;
   const rowTooltip = queueTooltip ?? (section?.tooltip && !touch ? section.tooltip : null);
@@ -632,6 +639,8 @@ export const Row = memo(function Row({
         />
       );
   }
+  else if (queue?.lead)
+    lead = <Icon name={queue.lead.icon} size={13} color={dotStyle(queue.lead.tone, theme.colors).color} />;
   else
     lead = (
       <StatusDot
@@ -769,7 +778,7 @@ export const Row = memo(function Row({
               }
         }
       >
-        <Highlighted text={rowName(row)} terms={highlight} theme={theme} />
+        <Highlighted text={queue?.title ?? rowName(row)} terms={highlight} theme={theme} />
       </Text>
       {showPin ? <Icon name="Pin" size={11} color={muted} /> : null}
       {inlineWorker ? <Icon name="CornerDownRight" size={10} color={muted} /> : null}
@@ -819,12 +828,15 @@ export const Row = memo(function Row({
     ) : null;
   let secondary: ReactNode = null;
   if (queue && twoLines) {
+    const actions = queue.actions ?? [];
     secondary = (
       <>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}>
           {detail?.workerOf ? <Icon name="CornerDownRight" size={10} color={muted} /> : null}
+          {queue.chip ? <Chip label={queue.chip} theme={theme} /> : null}
           {queueParts(queue.line2, false)}
         </View>
+        {queue.excerpt ? <Excerpt excerpt={queue.excerpt} theme={theme} touch={touch} /> : null}
         {queue.line3 ? (
           <Text
             numberOfLines={1}
@@ -837,6 +849,25 @@ export const Row = memo(function Row({
         {queue.line3Parts ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}>
             {queueParts(queue.line3Parts, false)}
+          </View>
+        ) : null}
+        {actions.length > 0 ? (
+          <View
+            style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 4, marginBottom: 2 }}
+          >
+            {actions.map((action, index) => (
+              <ActionButton
+                key={index}
+                label={action.label}
+                icon={action.icon}
+                kind={action.kind}
+                theme={theme}
+                touch={touch}
+                busy={answering !== null && !answering.done && answering.index === index}
+                disabled={busy || answering !== null}
+                onPress={() => env.action(row, action)}
+              />
+            ))}
           </View>
         ) : null}
         {touch && actionButton ? (
@@ -1078,6 +1109,72 @@ export const Row = memo(function Row({
     </View>
   );
 });
+
+/** A small tag before a queue row's second line, e.g. `plan`. */
+function Chip({ label, theme }: { label: string; theme: PluginTheme }) {
+  return (
+    <View
+      style={{
+        flexShrink: 0,
+        paddingHorizontal: 4,
+        borderRadius: 3,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+      }}
+    >
+      <Text selectable={false} style={{ color: theme.colors.foregroundMuted, fontSize: 10, lineHeight: 12 }}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+const MONO = Platform.select({
+  web: "ui-monospace, SFMono-Regular, Menlo, monospace",
+  ios: "Menlo",
+  default: "monospace",
+});
+
+/** A boxed excerpt, two lines at most; the desktop tooltip holds the whole text. */
+function Excerpt({
+  excerpt,
+  theme,
+  touch,
+}: {
+  excerpt: { text: string; mono: boolean; tone: Tone | null };
+  theme: PluginTheme;
+  touch: boolean;
+}) {
+  const node = useRef<View | null>(null);
+  const tooltip = touch ? null : excerpt.text;
+  useEffect(() => setTooltip(node.current, tooltip), [tooltip]);
+  return (
+    <View
+      ref={node}
+      style={{
+        marginTop: 3,
+        marginBottom: 1,
+        paddingVertical: 3,
+        paddingHorizontal: 6,
+        borderRadius: 4,
+        backgroundColor: theme.colors.surface1,
+      }}
+    >
+      <Text
+        numberOfLines={2}
+        selectable={false}
+        style={{
+          color: excerpt.tone ? toneColor(excerpt.tone, theme) : theme.colors.foreground,
+          fontSize: 11,
+          lineHeight: 15,
+          ...(excerpt.mono ? { fontFamily: MONO } : {}),
+        }}
+      >
+        {excerpt.text}
+      </Text>
+    </View>
+  );
+}
 
 /** The "Folders" rule between Focus sections and the folder tree. */
 export function Divider({ label, theme }: { label: string; theme: PluginTheme }) {
