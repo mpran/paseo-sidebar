@@ -679,12 +679,39 @@ export interface KillOutcome {
   error: string | null;
 }
 
-/** Kills each target in order and keeps going after a failure. */
+/**
+ * At confirm, the Kill targets still alive on current data, and how many are gone. A target
+ * whose source can't be read (the host's terminals, or the git family for scripts) stays.
+ */
+export function liveKillTargets(
+  workspaceKey: string,
+  targets: readonly KillTarget[],
+  input: CleanupInput,
+): { live: KillTarget[]; gone: number } {
+  const hostId = parsePlacementKey(workspaceKey)?.hostId;
+  const terminalsKnown = hostId !== undefined && input.terminalsKnown.has(hostId);
+  const git = input.health.git ? (input.gits.get(workspaceKey) ?? null) : null;
+  const alive = new Set([
+    ...(input.terminals.get(workspaceKey) ?? NO_TERMINALS).map((terminal) => terminal.id),
+    ...runningScripts(git, input.health).flatMap((script) => script.terminalId ?? []),
+  ]);
+  const live = targets.filter((target) => {
+    const unknown = target.terminalKey === null ? !input.health.git : !terminalsKnown;
+    return unknown || alive.has(target.terminalId);
+  });
+  return { live, gone: targets.length - live.length };
+}
+
+/**
+ * Kills each target in order and keeps going after a failure. `gone` targets died before the
+ * confirm and count as killed.
+ */
 export async function runKills(
   targets: readonly KillTarget[],
   kill: (target: KillTarget) => Promise<void>,
+  gone = 0,
 ): Promise<KillOutcome> {
-  const outcome: KillOutcome = { killed: 0, total: targets.length, error: null };
+  const outcome: KillOutcome = { killed: gone, total: targets.length + gone, error: null };
   for (const target of targets) {
     try {
       await kill(target);
@@ -701,6 +728,11 @@ export function killToast(outcome: KillOutcome): { message: string; error: boole
   if (error === null) return { message: `Killed ${plural(killed, "terminal")}`, error: false };
   if (killed === 0) return { message: `Couldn’t kill terminals: ${error}`, error: true };
   return { message: `Killed ${killed} of ${total} terminals. ${error}`, error: true };
+}
+
+/** Kill on a workspace whose host is gone. */
+export function killUnavailableToast(): { message: string; error: boolean } {
+  return killToast({ killed: 0, total: 0, error: "the workspace isn’t available any more" });
 }
 
 /** A single Archive whose row left its section between the press and the confirm. */

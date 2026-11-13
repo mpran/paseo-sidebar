@@ -20,6 +20,8 @@ import {
   idleText,
   killTargets,
   killToast,
+  killUnavailableToast,
+  liveKillTargets,
   restrictArchiveAll,
   runBulkArchive,
   runKills,
@@ -998,6 +1000,48 @@ describe("runKills and killToast", () => {
       message: "Couldn’t kill terminals: connection lost",
       error: true,
     });
+  });
+
+  it("counts targets already gone as killed without calling", async () => {
+    const calls: string[] = [];
+    const outcome = await runKills(targets.slice(1), async (target) => {
+      calls.push(target.terminalId);
+    }, 1);
+    expect(calls).toEqual(["t2", "t3"]);
+    expect(outcome).toEqual({ killed: 3, total: 3, error: null });
+  });
+
+  it("says the workspace is gone when its host can't be found", () => {
+    expect(killUnavailableToast()).toEqual({
+      message: "Couldn’t kill terminals: the workspace isn’t available any more",
+      error: true,
+    });
+  });
+});
+
+describe("liveKillTargets", () => {
+  const young = ws("w", "docksnap", { createdAt: NOW - DAY });
+  const pressed = [
+    { terminalKey: terminal("t1").key, terminalId: "t1" },
+    { terminalKey: terminal("t2").key, terminalId: "t2" },
+    { terminalKey: null, terminalId: "t9" },
+  ];
+
+  it("keeps what's still alive and counts the rest as gone", () => {
+    const data = cleanupInput([young], {
+      gits: { w: git(false, 0, null, [script("dev", false, "t9")]) },
+      terminals: { w: [terminal("t2")] },
+    });
+    expect(liveKillTargets(key("w"), pressed, data)).toEqual({ live: [pressed[1]], gone: 2 });
+  });
+
+  it("keeps a target it can't rule out: terminals unknown, or the git family in error", () => {
+    const unknown = cleanupInput([young], { terminals: {} }, { terminalsKnown: [] });
+    expect(liveKillTargets(key("w"), pressed.slice(0, 2), unknown)).toEqual({ live: pressed.slice(0, 2), gone: 0 });
+    const gitDown = cleanupInput([young], { terminals: { w: [terminal("t1"), terminal("t2")] } }, {
+      health: { pr: true, git: false },
+    });
+    expect(liveKillTargets(key("w"), pressed, gitDown)).toEqual({ live: pressed, gone: 0 });
   });
 });
 

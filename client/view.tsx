@@ -26,6 +26,8 @@ import {
   cleanupStrip,
   currentCleanupSection,
   killToast,
+  killUnavailableToast,
+  liveKillTargets,
   restrictArchiveAll,
   runBulkArchive,
   runKills,
@@ -754,22 +756,33 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [markBusy, workspaceAction],
   );
 
-  /** Kills a workspace's terminals one by one; listed ones by ref, script ones by id. */
+  /**
+   * Kills a workspace's terminals one by one; listed ones by ref, script ones by id. Targets are
+   * re-resolved first: one already gone counts as killed.
+   */
   const killTerminals = useCallback(
     async (workspaceKey: string, targets: readonly KillTarget[]) => {
       const hostId = entities.workspaceRefs.get(workspaceKey)?.hostId;
-      if (hostId === undefined) return;
+      if (hostId === undefined) {
+        show(killUnavailableToast());
+        return;
+      }
+      const { live, gone } = liveKillTargets(workspaceKey, targets, liveInput());
       const refs = terminals.data.refs;
       markBusy(workspaceKey, true);
-      const outcome = await runKills(targets, async (target) => {
-        const ref = target.terminalKey === null ? undefined : refs.get(target.terminalKey);
-        if (ref) await paseo.terminals.ref(ref).kill();
-        else await getPaseoClient(hostId).terminals.ref(target.terminalId).kill();
-      });
+      const outcome = await runKills(
+        live,
+        async (target) => {
+          const ref = target.terminalKey === null ? undefined : refs.get(target.terminalKey);
+          if (ref) await paseo.terminals.ref(ref).kill();
+          else await getPaseoClient(hostId).terminals.ref(target.terminalId).kill();
+        },
+        gone,
+      );
       markBusy(workspaceKey, false);
       show(killToast(outcome));
     },
-    [entities.workspaceRefs, terminals.data.refs, markBusy, paseo, show],
+    [entities.workspaceRefs, terminals.data.refs, markBusy, paseo, show, liveInput],
   );
 
   /**
