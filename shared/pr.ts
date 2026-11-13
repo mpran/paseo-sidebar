@@ -71,6 +71,16 @@ const runtimeSchema = z.object({ pullRequest: pullRequestSchema.nullish() }).nul
 type PullRequest = z.infer<typeof pullRequestSchema>;
 
 /** `/pull/N` (GitHub), `/pulls/N` (Gitea, Forgejo), `/-/merge_requests/N` (GitLab), as Paseo reads it. */
+/**
+ * Whether the descriptor says anything about PRs: not without `githubRuntime`, with forge
+ * features off, or with a forge error. An unknown PR isn't "no PR".
+ */
+function prUnknownIn(descriptor: Record<string, unknown>): boolean {
+  const runtime = descriptor.githubRuntime;
+  if (!isRecord(runtime)) return true;
+  return runtime.featuresEnabled === false || (runtime.error !== undefined && runtime.error !== null);
+}
+
 function urlNumber(url: string): number | null {
   const path = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*([^?#]*)/i.exec(url.trim())?.[1];
   if (path === undefined) return null;
@@ -189,11 +199,13 @@ export function samePr(left: PrInfo, right: PrInfo): boolean {
 
 /**
  * One host's workspace descriptors by ref key in two families that fail apart: PRs, and git with
- * scripts. `malformed` and `gitMalformed` hold the keys whose family didn't parse.
+ * scripts. `malformed` and `gitMalformed` hold the keys whose family didn't parse; `prUnknown` the
+ * keys whose descriptor can't say whether there's a PR.
  */
 export interface HostPrs {
   prs: ReadonlyMap<string, PrInfo>;
   malformed: ReadonlySet<string>;
+  prUnknown: ReadonlySet<string>;
   git: ReadonlyMap<string, GitInfo>;
   gitMalformed: ReadonlySet<string>;
 }
@@ -201,6 +213,7 @@ export interface HostPrs {
 export const EMPTY_HOST: HostPrs = {
   prs: new Map(),
   malformed: new Set(),
+  prUnknown: new Set(),
   git: new Map(),
   gitMalformed: new Set(),
 };
@@ -218,6 +231,7 @@ export function workspaceKey(serverId: string, id: string): string {
 interface Entry {
   key: string;
   pr: PrParse;
+  unknown: boolean;
   git: GitParse;
 }
 
@@ -229,15 +243,22 @@ function entry(serverId: string, descriptor: unknown): Entry {
     return {
       key: JSON.stringify([serverId, null]),
       pr: { kind: "malformed", reason },
+      unknown: false,
       git: { kind: "malformed", reason },
     };
   }
-  return { key: workspaceKey(serverId, id), pr: parsePr(descriptor), git: parseGit(descriptor) };
+  return {
+    key: workspaceKey(serverId, id),
+    pr: parsePr(descriptor),
+    unknown: prUnknownIn(descriptor as Record<string, unknown>),
+    git: parseGit(descriptor),
+  };
 }
 
 interface Draft {
   prs: Map<string, PrInfo>;
   malformed: Set<string>;
+  prUnknown: Set<string>;
   git: Map<string, GitInfo>;
   gitMalformed: Set<string>;
 }
@@ -246,14 +267,17 @@ function draftOf(host: HostPrs): Draft {
   return {
     prs: new Map(host.prs),
     malformed: new Set(host.malformed),
+    prUnknown: new Set(host.prUnknown),
     git: new Map(host.git),
     gitMalformed: new Set(host.gitMalformed),
   };
 }
 
-function put(draft: Draft, { key, pr, git }: Entry, previous: HostPrs): void {
+function put(draft: Draft, { key, pr, unknown, git }: Entry, previous: HostPrs): void {
   draft.prs.delete(key);
   draft.malformed.delete(key);
+  if (unknown) draft.prUnknown.add(key);
+  else draft.prUnknown.delete(key);
   if (pr.kind === "malformed") draft.malformed.add(key);
   else if (pr.kind === "ok") {
     const old = previous.prs.get(key);
@@ -279,7 +303,8 @@ export function snapshotHost(
   return draft;
 }
 
-function unchanged(host: HostPrs, { key, pr, git }: Entry): boolean {
+function unchanged(host: HostPrs, { key, pr, unknown, git }: Entry): boolean {
+  if (host.prUnknown.has(key) !== unknown) return false;
   const oldPr = host.prs.get(key);
   const prBroken = host.malformed.has(key);
   const samePrFamily =
@@ -334,11 +359,13 @@ function sameKeys(left: ReadonlySet<string>, right: ReadonlySet<string>): boolea
 /** The draft with each family's collections of `host` kept where they didn't change. */
 function settle(draft: Draft, host: HostPrs): HostPrs {
   const prsSame = sameEntries(draft.prs, host.prs) && sameKeys(draft.malformed, host.malformed);
+  const unknownSame = sameKeys(draft.prUnknown, host.prUnknown);
   const gitSame =
     sameEntries(draft.git, host.git) && sameKeys(draft.gitMalformed, host.gitMalformed);
   return {
     prs: prsSame ? host.prs : draft.prs,
     malformed: prsSame ? host.malformed : draft.malformed,
+    prUnknown: unknownSame ? host.prUnknown : draft.prUnknown,
     git: gitSame ? host.git : draft.git,
     gitMalformed: gitSame ? host.gitMalformed : draft.gitMalformed,
   };
@@ -354,6 +381,12 @@ function hasKey(host: HostPrs, key: string): boolean {
 export function feedLists(store: Pick<PrFeedStore, "host">, workspaceKey: string): boolean {
   const hostId = parsePlacementKey(workspaceKey)?.hostId;
   return hostId !== undefined && hasKey(store.host(hostId), workspaceKey);
+}
+
+/** The workspace's PR fields mean something: its descriptor isn't one `prUnknownIn` rejects. */
+export function prKnown(store: Pick<PrFeedStore, "host">, workspaceKey: string): boolean {
+  const hostId = parsePlacementKey(workspaceKey)?.hostId;
+  return hostId !== undefined && !store.host(hostId).prUnknown.has(workspaceKey);
 }
 
 /** The hosts among `hostIds` whose feed has loaded, as one string a memo can depend on. */
@@ -372,6 +405,7 @@ export function pruneHost(host: HostPrs, keep: ReadonlySet<string>): HostPrs {
   return {
     prs: new Map([...host.prs].filter(([key]) => keep.has(key))),
     malformed: new Set([...host.malformed].filter((key) => keep.has(key))),
+    prUnknown: new Set([...host.prUnknown].filter((key) => keep.has(key))),
     git: new Map([...host.git].filter(([key]) => keep.has(key))),
     gitMalformed: new Set([...host.gitMalformed].filter((key) => keep.has(key))),
   };
@@ -383,6 +417,7 @@ export function removeFromHost(host: HostPrs, serverId: string, id: string): Hos
   const draft = draftOf(host);
   draft.prs.delete(key);
   draft.malformed.delete(key);
+  draft.prUnknown.delete(key);
   draft.git.delete(key);
   draft.gitMalformed.delete(key);
   return draft;

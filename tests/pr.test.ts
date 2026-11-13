@@ -15,6 +15,7 @@ import {
   prAccessibility,
   prColor,
   prGlyph,
+  prKnown,
   prNumberMatches,
   prSearchText,
   prTooltip,
@@ -636,5 +637,47 @@ describe("feed store", () => {
     store.dismiss();
     store.setFailing("pi", true);
     expect(store.bar()).toBe("connection");
+  });
+});
+
+describe("PR family: unknown", () => {
+  const K = (id: string) => JSON.stringify(["mac", id]);
+  const store = (host: HostPrs) => ({ host: (serverId: string) => (serverId === "mac" ? host : EMPTY_HOST) });
+
+  it("reads a PR as unknown without a runtime, with features off, or with a forge error", () => {
+    const host = snapshotHost("mac", [
+      withPr({}, "known"),
+      descriptor({ featuresEnabled: true, pullRequest: null }, "none"),
+      descriptor(null, "null"),
+      { id: "absent", projectId: "p1", name: "absent", status: "done" },
+      descriptor({ featuresEnabled: false, pullRequest: null }, "off"),
+      descriptor({ featuresEnabled: true, pullRequest: null, error: { message: "rate limited" } }, "error"),
+    ]);
+    const known = (id: string) => prKnown(store(host), K(id));
+    expect(known("known")).toBe(true);
+    expect(known("none")).toBe(true);
+    expect(known("null")).toBe(false);
+    expect(known("absent")).toBe(false);
+    expect(known("off")).toBe(false);
+    expect(known("error")).toBe(false);
+  });
+
+  it("keeps the badge as it was: a PR beside a forge error still shows", () => {
+    const host = snapshotHost("mac", [
+      descriptor({ featuresEnabled: true, pullRequest: pullRequest(), error: { message: "x" } }, "w1"),
+    ]);
+    expect(host.prs.get(K("w1"))?.number).toBe(412);
+    expect(prKnown(store(host), K("w1"))).toBe(false);
+  });
+
+  it("follows updates and removes", () => {
+    let host = snapshotHost("mac", [withPr({}, "w1")]);
+    host = upsertHost(host, "mac", descriptor({ featuresEnabled: false }, "w1"));
+    expect(prKnown(store(host), K("w1"))).toBe(false);
+    host = upsertHost(host, "mac", withPr({}, "w1"));
+    expect(prKnown(store(host), K("w1"))).toBe(true);
+    host = upsertHost(host, "mac", descriptor(null, "w1"));
+    host = removeFromHost(host, "mac", "w1");
+    expect(host.prUnknown.size).toBe(0);
   });
 });
