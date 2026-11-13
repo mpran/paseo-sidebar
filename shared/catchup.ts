@@ -1,5 +1,6 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { type GitInfo, archiveRisk } from "./git";
 import { withoutUndefined } from "./layout";
 import { parsePlacementKey } from "./placement";
 import type { CiState, FeedHealth, PrInfo, PrState, ReviewDecision } from "./pr";
@@ -135,6 +136,8 @@ export interface Gone {
 export interface CatchUpInput extends ViewInput {
   /** PRs by workspace ref key; empty while the PR family is in error. */
   prs: ReadonlyMap<string, PrInfo>;
+  /** Git state by workspace ref key, for the row menu's archive risk. */
+  gits: ReadonlyMap<string, GitInfo>;
   health: FeedHealth;
   /** The host's workspace feed has fully loaded since its last subscribe. */
   loaded(hostId: string): boolean;
@@ -358,6 +361,8 @@ function changeRow(
   if (pr && context) line3Parts.push(SEPARATOR);
   if (context) line3Parts.push(text(context));
   const tooltip = [what, lineText(line3Parts)].filter((line) => line).join("\n");
+  // The row menu's archive warns with this; unknown while the git family is in error.
+  const risk = input.health.git ? archiveRisk(pr, input.gits.get(workspace.key) ?? null) : null;
   const queue: QueueRow = {
     line2,
     line3: null,
@@ -365,6 +370,7 @@ function changeRow(
     action: seen ? null : SEEN,
     tooltip,
     ...(seen ? { seen: true as const } : {}),
+    ...(risk ? { risk } : {}),
   };
   return workspaceRow(workspace, rowKey, {
     detail: flatDetail(input, byKey, workspace, "activity"),

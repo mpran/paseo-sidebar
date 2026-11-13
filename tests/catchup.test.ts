@@ -19,6 +19,7 @@ import {
   markAllSeen,
   markSeen,
 } from "../shared/catchup";
+import type { GitInfo } from "../shared/git";
 import { viewSettings } from "../shared/layout";
 import type { FeedHealth, PrInfo } from "../shared/pr";
 import { lineText } from "../shared/queues";
@@ -65,6 +66,7 @@ function now(
   workspaces: WorkspaceInfo[],
   options: {
     prs?: Record<string, PrInfo>;
+    gits?: Record<string, GitInfo>;
     health?: FeedHealth;
     loaded?: (hostId: string) => boolean;
     connected?: boolean;
@@ -76,6 +78,7 @@ function now(
   return {
     ...input(workspaces, options.agents ?? []),
     prs: new Map(Object.entries(options.prs ?? {})),
+    gits: new Map(Object.entries(options.gits ?? {})),
     health: options.health ?? healthy,
     loaded: options.loaded ?? (() => true),
     connected: options.connected ?? true,
@@ -305,6 +308,17 @@ describe("catchUpSections", () => {
     expect(row.queue!.action).toMatchObject({ id: "seen", kind: "ghost", icon: "Check" });
     expect(row.queue!.seen).toBeUndefined();
     expect(row.detail?.sinceKind).toBe("activity");
+  });
+
+  it("tells the row menu's archive what it risks, unknown while the git family is in error", () => {
+    const dirty: GitInfo = { runtime: { dirty: true, ahead: 0, aheadOfBase: null, branch: "b" }, scripts: [] };
+    const withGit = now(workspaces, { prs: { [key("prs")]: pr() }, gits: { [key("needs")]: dirty } });
+    expect(catchUpSections(b, withGit, []).sections[0]!.children[0]!.queue!.risk).toEqual({
+      reasons: ["uncommitted changes"],
+      branchDeleted: false,
+    });
+    const gitDown = now(workspaces, { health: { pr: true, git: false } });
+    expect(catchUpSections(b, gitDown, []).sections[0]!.children[0]!.queue!.risk).toBeUndefined();
   });
 
   it("draws Gone rows from the baseline: struck title, context, no action", () => {
