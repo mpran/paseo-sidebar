@@ -1,5 +1,5 @@
 import type { AgentDetail } from "./entities";
-import { type GitInfo, workReasons } from "./git";
+import { type GitInfo, unpushed } from "./git";
 import type { FeedHealth, PrInfo } from "./pr";
 import { OPEN_PR_PROMPT, checkNames, fixPrompt, needsAnswer, primaryAgent } from "./prompts";
 import {
@@ -45,12 +45,6 @@ export function shipSectionKey(id: ShipSectionId): string {
   return `section:ship:${id}`;
 }
 
-/** Work a PR would carry: uncommitted changes or commits not on the remote. Unknown isn't. */
-function hasUnpushedWork(git: GitInfo | null): boolean {
-  const runtime = git?.runtime;
-  return !!runtime && (runtime.dirty === true || (runtime.ahead !== null && runtime.ahead > 0));
-}
-
 /**
  * The first matching section, or null when Ship doesn't list the workspace. The PR rules apply
  * only with a PR; without one, a finished worktree with unpushed work has No PR yet.
@@ -62,7 +56,9 @@ export function shipBucket(
 ): ShipSectionId | null {
   if (pr === null) {
     const finished = workspace.indicator === "done" || workspace.indicator === "attention";
-    return finished && workspace.kind === "worktree" && hasUnpushedWork(git) ? "nopr" : null;
+    return finished && workspace.kind === "worktree" && unpushed(git).reasons.length > 0
+      ? "nopr"
+      : null;
   }
   if (pr.state === "merged" || pr.state === "closed") return "landed";
   if (
@@ -111,10 +107,6 @@ function oldestFirst(
     compareText(titleOf(left.workspace), titleOf(right.workspace)) ||
     left.workspace.key.localeCompare(right.workspace.key)
   );
-}
-
-function plural(count: number, word: string): string {
-  return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
 function blockedReasons(pr: PrInfo): string[] {
@@ -182,11 +174,7 @@ function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectio
       break;
     }
     case "nopr": {
-      const runtime = git?.runtime;
-      const what =
-        runtime?.dirty === true
-          ? "uncommitted changes"
-          : `${plural(runtime?.ahead ?? 0, "commit")} not pushed`;
+      const what = unpushed(git).reasons[0] ?? "nothing unpushed";
       const size = sizeGate(workspace.diffStat);
       line2 = tail([text(what, null), ...(size ? [size] : [])]);
       action = promptAction(input, workspace, "Open a PR", "default", OPEN_PR_PROMPT);
@@ -198,7 +186,8 @@ function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectio
     case "landed": {
       const parts: LinePart[] = pr ? [{ kind: "pr", pr, words: false }, text(pr.state)] : [];
       if (input.health.git) {
-        const reasons = workReasons(git?.runtime ?? null);
+        const work = unpushed(git);
+        const reasons = work.unknown ? [...work.reasons, "git status unknown"] : work.reasons;
         if (reasons.length > 0)
           parts.push(
             { kind: "glyph", icon: "TriangleAlert", tone: "warning", text: null, tooltip: "Holds work" },

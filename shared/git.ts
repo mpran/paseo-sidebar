@@ -6,8 +6,10 @@ import { z } from "zod";
 export interface GitRuntime {
   /** Null when the descriptor doesn't say. */
   dirty: boolean | null;
-  /** Commits not on the remote; null when the descriptor doesn't say. */
+  /** Commits not on the branch's upstream; null without an upstream or when the descriptor doesn't say. */
   ahead: number | null;
+  /** Commits ahead of the base branch (`aheadBehind.ahead`); null when the descriptor doesn't say. */
+  aheadOfBase: number | null;
 }
 
 export interface ScriptInfo {
@@ -25,7 +27,11 @@ export interface GitInfo {
 export type GitParse = { kind: "ok"; git: GitInfo } | { kind: "malformed"; reason: string };
 
 const runtimeSchema = z
-  .object({ isDirty: z.unknown().optional(), aheadOfOrigin: z.unknown().optional() })
+  .object({
+    isDirty: z.unknown().optional(),
+    aheadOfOrigin: z.unknown().optional(),
+    aheadBehind: z.unknown().optional(),
+  })
   .nullish();
 const scriptsSchema = z
   .array(
@@ -60,6 +66,10 @@ export function parseGit(descriptor: unknown): GitParse {
         ? {
             dirty: typeof raw.isDirty === "boolean" ? raw.isDirty : null,
             ahead: typeof raw.aheadOfOrigin === "number" ? raw.aheadOfOrigin : null,
+            aheadOfBase:
+              isRecord(raw.aheadBehind) && typeof raw.aheadBehind.ahead === "number"
+                ? raw.aheadBehind.ahead
+                : null,
           }
         : null,
       scripts: (scripts.data ?? []).map((script) => ({
@@ -76,7 +86,8 @@ export function sameGit(left: GitInfo, right: GitInfo): boolean {
   const b = right.runtime;
   if (a === null || b === null) {
     if (a !== b) return false;
-  } else if (a.dirty !== b.dirty || a.ahead !== b.ahead) return false;
+  } else if (a.dirty !== b.dirty || a.ahead !== b.ahead || a.aheadOfBase !== b.aheadOfBase)
+    return false;
   return (
     left.scripts.length === right.scripts.length &&
     left.scripts.every((script, index) => {
@@ -91,16 +102,23 @@ export function sameGit(left: GitInfo, right: GitInfo): boolean {
   );
 }
 
+export interface Unpushed {
+  /** "uncommitted changes", "<N> commits not pushed". */
+  reasons: string[];
+  /** The descriptor doesn't say enough to rule out more; never read as "nothing unpushed". */
+  unknown: boolean;
+}
+
 /**
- * Why archiving would lose work: uncommitted changes, unpushed commits, or a git status the
- * descriptor doesn't give. Empty only for a tree known to be clean and pushed.
+ * Work a branch would lose or a PR would carry. Commits count against the upstream; without one
+ * (never pushed, or gone) against the base branch, which catches a branch that was never pushed.
  */
-export function workReasons(runtime: GitRuntime | null): string[] {
-  if (runtime === null) return ["git status unknown"];
+export function unpushed(git: GitInfo | null): Unpushed {
+  const runtime = git?.runtime ?? null;
+  if (runtime === null) return { reasons: [], unknown: true };
   const reasons: string[] = [];
   if (runtime.dirty === true) reasons.push("uncommitted changes");
-  if (runtime.ahead !== null && runtime.ahead > 0)
-    reasons.push(`${runtime.ahead} commit${runtime.ahead === 1 ? "" : "s"} not pushed`);
-  if (runtime.dirty === null || runtime.ahead === null) reasons.push("git status unknown");
-  return reasons;
+  const ahead = runtime.ahead ?? runtime.aheadOfBase;
+  if (ahead !== null && ahead > 0) reasons.push(`${ahead} commit${ahead === 1 ? "" : "s"} not pushed`);
+  return { reasons, unknown: runtime.dirty === null || ahead === null };
 }

@@ -36,7 +36,7 @@ const badGit = (id: string) => workspace(id, { gitRuntime: "dirty" });
 describe("host state: git family", () => {
   it("keeps git info by workspace key next to the PR", () => {
     const host = snapshotHost("mac", [workspace("w1"), workspace("w2", { gitRuntime: null })]);
-    expect(host.git.get(K("mac", "w1"))).toEqual({ runtime: { dirty: true, ahead: 2 }, scripts: [] });
+    expect(host.git.get(K("mac", "w1"))).toEqual({ runtime: { dirty: true, ahead: 2, aheadOfBase: null }, scripts: [] });
     expect(host.git.get(K("mac", "w2"))).toEqual({ runtime: null, scripts: [] });
     expect(host.prs.get(K("mac", "w1"))?.number).toBe(412);
   });
@@ -104,7 +104,7 @@ describe("feed store: families", () => {
 
   it("reads git per workspace and as a map", () => {
     const store = loaded();
-    expect(store.git(K("mac", "w1"))?.runtime).toEqual({ dirty: true, ahead: 2 });
+    expect(store.git(K("mac", "w1"))?.runtime).toEqual({ dirty: true, ahead: 2, aheadOfBase: null });
     expect(store.gits().size).toBe(2);
     expect(store.prs().size).toBe(2);
     expect(store.health()).toEqual({ pr: true, git: true });

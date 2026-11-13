@@ -28,8 +28,8 @@ const pr = (fields: Partial<PrInfo> = {}): PrInfo => ({
   failing: [],
   ...fields,
 });
-const git = (dirty: boolean | null, ahead: number | null): GitInfo => ({
-  runtime: { dirty, ahead },
+const git = (dirty: boolean | null, ahead: number | null, aheadOfBase: number | null = null): GitInfo => ({
+  runtime: { dirty, ahead, aheadOfBase },
   scripts: [],
 });
 const clean = git(false, 0);
@@ -80,6 +80,11 @@ describe("shipBucket", () => {
   it("lists unpushed work without a PR on a finished worktree", () => {
     expect(bucket(done, null, git(true, 0))).toBe("nopr");
     expect(bucket({ ...done, indicator: "attention" }, null, git(false, 2))).toBe("nopr");
+  });
+
+  it("lists a never-pushed branch by its commits ahead of the base", () => {
+    expect(bucket(done, null, git(false, null, 2))).toBe("nopr");
+    expect(bucket(done, null, git(false, null, 0))).toBeNull();
   });
 
   it("leaves out everything else without a PR", () => {
@@ -435,6 +440,12 @@ describe("Ship rows", () => {
     );
   });
 
+  it("No PR yet counts a never-pushed branch's commits", () => {
+    expect(lineText(one(ws("w", "docksnap"), null, { git: git(false, null, 2) }).line2)).toBe(
+      "2 commits not pushed · docksnap",
+    );
+  });
+
   it("No PR yet offers Answer on an agent waiting on a permission", () => {
     const waiting = agent("a1", "w", { requiresAttention: true, attentionReason: "permission" });
     expect(one(done, null, { git: git(true, 0), agents: [waiting] }).action?.id).toBe("answer");
@@ -470,6 +481,35 @@ describe("Ship rows", () => {
       kind: "danger",
       reasons: ["uncommitted changes", "2 commits not pushed"],
     });
+  });
+});
+
+describe("Landed holds work", () => {
+  const landed = (gitInfo: GitInfo) => {
+    const workspace = ws("w", "docksnap");
+    const { sections } = shipSections(
+      shipInput([workspace], { prs: { w: pr({ state: "merged" }) }, gits: { w: gitInfo } }),
+      null,
+    );
+    const queue = row(sections, "landed");
+    return queue.action?.id === "archive" ? queue.action.reasons : null;
+  };
+
+  it("counts a never-pushed branch's commits", () => {
+    expect(landed(git(false, null, 2))).toEqual(["2 commits not pushed"]);
+  });
+
+  it("counts commits ahead of the base once the upstream is gone", () => {
+    expect(landed(git(false, null, 1))).toEqual(["1 commit not pushed"]);
+  });
+
+  it("is git status unknown when neither count is given", () => {
+    expect(landed(git(false, null, null))).toEqual(["git status unknown"]);
+  });
+
+  it("lists uncommitted changes, and unknown counts after them", () => {
+    expect(landed(git(true, null, null))).toEqual(["uncommitted changes", "git status unknown"]);
+    expect(landed(git(true, 0))).toEqual(["uncommitted changes"]);
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type GitInfo, parseGit, sameGit, workReasons } from "../shared/git";
+import { type GitInfo, parseGit, sameGit, unpushed } from "../shared/git";
 
 const descriptor = (fields: Record<string, unknown> = {}) => ({
   id: "w1",
@@ -28,22 +28,29 @@ describe("parseGit", () => {
     expect(ok(descriptor({ gitRuntime: { isDirty: true, aheadOfOrigin: 0 } })).runtime).toEqual({
       dirty: true,
       ahead: 0,
+      aheadOfBase: null,
     });
     expect(ok(descriptor({ gitRuntime: { isDirty: false, aheadOfOrigin: 3 } })).runtime).toEqual({
       dirty: false,
       ahead: 3,
+      aheadOfBase: null,
     });
   });
 
+  it("reads commits ahead of the base from aheadBehind", () => {
+    const runtime = { isDirty: false, aheadOfOrigin: null, aheadBehind: { ahead: 4, behind: 1 } };
+    expect(ok(descriptor({ gitRuntime: runtime })).runtime).toEqual({ dirty: false, ahead: null, aheadOfBase: 4 });
+    expect(ok(descriptor({ gitRuntime: { aheadBehind: null } })).runtime?.aheadOfBase).toBeNull();
+    expect(ok(descriptor({ gitRuntime: { aheadBehind: { ahead: "4" } } })).runtime?.aheadOfBase).toBeNull();
+  });
+
   it("reads missing or unknown values as unknown", () => {
-    expect(ok(descriptor({ gitRuntime: {} })).runtime).toEqual({ dirty: null, ahead: null });
+    const unknown = { dirty: null, ahead: null, aheadOfBase: null };
+    expect(ok(descriptor({ gitRuntime: {} })).runtime).toEqual(unknown);
     expect(
       ok(descriptor({ gitRuntime: { isDirty: "yes", aheadOfOrigin: "2", currentBranch: "x" } })).runtime,
-    ).toEqual({ dirty: null, ahead: null });
-    expect(ok(descriptor({ gitRuntime: { isDirty: null, aheadOfOrigin: null } })).runtime).toEqual({
-      dirty: null,
-      ahead: null,
-    });
+    ).toEqual(unknown);
+    expect(ok(descriptor({ gitRuntime: { isDirty: null, aheadOfOrigin: null } })).runtime).toEqual(unknown);
   });
 
   it("is malformed when gitRuntime isn't an object", () => {
@@ -85,6 +92,10 @@ describe("sameGit", () => {
     expect(sameGit(base, ok(descriptor({ gitRuntime: { isDirty: true, aheadOfOrigin: 1 } })))).toBe(true);
     expect(sameGit(base, ok(descriptor({ gitRuntime: { isDirty: false, aheadOfOrigin: 1 } })))).toBe(false);
     expect(sameGit(base, ok(descriptor()))).toBe(false);
+    const behind = (ahead: number) =>
+      ok(descriptor({ gitRuntime: { isDirty: true, aheadOfOrigin: 1, aheadBehind: { ahead, behind: 0 } } }));
+    expect(sameGit(behind(2), behind(2))).toBe(true);
+    expect(sameGit(behind(2), behind(3))).toBe(false);
     const withScript = (lifecycle: string) =>
       ok(descriptor({ scripts: [{ scriptName: "dev", lifecycle, terminalId: "t" }] }));
     expect(sameGit(withScript("running"), withScript("running"))).toBe(true);
@@ -92,23 +103,44 @@ describe("sameGit", () => {
   });
 });
 
-describe("workReasons", () => {
+describe("unpushed", () => {
+  const runtime = (dirty: boolean | null, ahead: number | null, aheadOfBase: number | null = null): GitInfo => ({
+    runtime: { dirty, ahead, aheadOfBase },
+    scripts: [],
+  });
+
   it("is empty for a clean, pushed tree", () => {
-    expect(workReasons({ dirty: false, ahead: 0 })).toEqual([]);
+    expect(unpushed(runtime(false, 0))).toEqual({ reasons: [], unknown: false });
+    expect(unpushed(runtime(false, 0, 4))).toEqual({ reasons: [], unknown: false });
   });
 
-  it("lists uncommitted changes and unpushed commits", () => {
-    expect(workReasons({ dirty: true, ahead: 0 })).toEqual(["uncommitted changes"]);
-    expect(workReasons({ dirty: false, ahead: 1 })).toEqual(["1 commit not pushed"]);
-    expect(workReasons({ dirty: true, ahead: 3 })).toEqual([
-      "uncommitted changes",
-      "3 commits not pushed",
-    ]);
+  it("lists uncommitted changes and commits not on the upstream", () => {
+    expect(unpushed(runtime(true, 0))).toEqual({ reasons: ["uncommitted changes"], unknown: false });
+    expect(unpushed(runtime(false, 1))).toEqual({ reasons: ["1 commit not pushed"], unknown: false });
+    expect(unpushed(runtime(true, 3)).reasons).toEqual(["uncommitted changes", "3 commits not pushed"]);
   });
 
-  it("counts unknown git status as holding work", () => {
-    expect(workReasons(null)).toEqual(["git status unknown"]);
-    expect(workReasons({ dirty: null, ahead: 0 })).toEqual(["git status unknown"]);
-    expect(workReasons({ dirty: true, ahead: null })).toEqual(["uncommitted changes", "git status unknown"]);
+  it("counts a never-pushed branch's commits ahead of the base", () => {
+    expect(unpushed(runtime(false, null, 2))).toEqual({ reasons: ["2 commits not pushed"], unknown: false });
+  });
+
+  it("counts commits ahead of the base once the upstream is gone", () => {
+    const gone = ok(descriptor({ gitRuntime: { isDirty: false, aheadOfOrigin: null, aheadBehind: { ahead: 1, behind: 5 } } }));
+    expect(unpushed(gone)).toEqual({ reasons: ["1 commit not pushed"], unknown: false });
+  });
+
+  it("knows nothing is unpushed with no upstream and nothing ahead of the base", () => {
+    expect(unpushed(runtime(false, null, 0))).toEqual({ reasons: [], unknown: false });
+  });
+
+  it("is unknown when both counts are missing, keeping what it does know", () => {
+    expect(unpushed(runtime(false, null, null))).toEqual({ reasons: [], unknown: true });
+    expect(unpushed(runtime(true, null, null))).toEqual({ reasons: ["uncommitted changes"], unknown: true });
+  });
+
+  it("is unknown without a runtime or a dirty flag", () => {
+    expect(unpushed(null)).toEqual({ reasons: [], unknown: true });
+    expect(unpushed({ runtime: null, scripts: [] })).toEqual({ reasons: [], unknown: true });
+    expect(unpushed(runtime(null, 0))).toEqual({ reasons: [], unknown: true });
   });
 });
