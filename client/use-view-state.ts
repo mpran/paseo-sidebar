@@ -9,15 +9,15 @@ import {
   viewSettings,
 } from "../shared/layout";
 import { defaultExpanded } from "../shared/tree";
-import { DEFAULT_COLLAPSED } from "../shared/views";
+import { DEFAULT_COLLAPSED, setHeaderCollapsed } from "../shared/views";
 
 const SAVE_DELAY_MS = 300;
 const SAVE_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 150;
 
 /**
- * The device `view` document: expanded rows, collapsed section headers, the view mode and the
- * Display choices. Until a field changes the stored document (or its default) decides; after
+ * The device `view` document: expanded rows, collapsed and opened section headers, the view mode
+ * and the Display choices. Until a field changes the stored document (or its default) decides; after
  * that, this session's value is the source of truth. Changes save together with a 300 ms
  * debounce, the whole document at once so no field overwrites another. If the device document
  * can't be read, everything stays in memory.
@@ -47,8 +47,10 @@ export function useViewState(layout: Layout) {
     () => new Set(state.collapsed ?? DEFAULT_COLLAPSED),
     [state.collapsed],
   );
-  const collapsedRef = useRef(collapsed);
-  collapsedRef.current = collapsed;
+  const opened = useMemo<ReadonlySet<string>>(() => new Set(state.opened ?? []), [state.opened]);
+  // The header lists as last set, so toggles in one render don't overwrite each other.
+  const headers = useRef({ collapsed: [...collapsed], opened: [...opened] });
+  headers.current = { collapsed: [...collapsed], opened: [...opened] };
   const { mode, groupBy, shownAbove, folderStatus, density } = viewPrefs(state);
   const prefs = useMemo<ViewPrefs>(
     () => ({ mode, groupBy, shownAbove, folderStatus, density }),
@@ -130,13 +132,12 @@ export function useViewState(layout: Layout) {
       }),
     [changeExpanded],
   );
+  /** Default-open headers record a close in `collapsed`; default-collapsed ones an open in `opened`. */
   const setCollapsed = useCallback(
     (key: string, value: boolean) => {
-      const next = new Set(collapsedRef.current);
-      if (value) next.add(key);
-      else next.delete(key);
-      collapsedRef.current = next;
-      update({ collapsed: [...next] });
+      const next = setHeaderCollapsed(headers.current, key, value);
+      headers.current = next;
+      update(next);
     },
     [update],
   );
@@ -147,6 +148,7 @@ export function useViewState(layout: Layout) {
     setExpanded,
     expand,
     collapsed,
+    opened,
     setCollapsed,
     prefs,
     setPrefs,
