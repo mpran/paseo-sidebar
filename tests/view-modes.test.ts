@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { QUEUE_MODES, VIEW_MODES, viewPrefs, viewSettings } from "../shared/layout";
-import { HEADER_KEYS_MAX, headerCollapsed, setHeaderCollapsed } from "../shared/views";
+import {
+  HEADER_KEYS_MAX,
+  headerCollapsed,
+  pruneRunKeys,
+  pruneViewKeys,
+  setHeaderCollapsed,
+  startsCollapsed,
+} from "../shared/views";
 
 describe("view modes", () => {
   it("knows the three views and the five queues", () => {
@@ -102,5 +109,88 @@ describe("setHeaderCollapsed", () => {
       setHeaderCollapsed({ collapsed: ["section:ship:merge", "b"], opened: [] }, "section:ship:merge", true)
         .collapsed,
     ).toEqual(["b", "section:ship:merge"]);
+  });
+});
+
+describe("Runs headers", () => {
+  const none = new Set<string>();
+  const run = `section:runs:run:${JSON.stringify(["mac", "r"])}`;
+  const done = `section:runs:done:${JSON.stringify(["mac", "r"])}`;
+
+  it("starts every done fold collapsed", () => {
+    expect(startsCollapsed(done)).toBe(true);
+    expect(headerCollapsed(done, none, none)).toBe(true);
+    expect(headerCollapsed(done, none, new Set([done]))).toBe(false);
+  });
+
+  it("keeps an active run open by default and a finished one collapsed", () => {
+    expect(headerCollapsed(run, none, none)).toBe(false);
+    expect(headerCollapsed(run, none, none, true)).toBe(true);
+    expect(headerCollapsed(run, none, new Set([run]), true)).toBe(false);
+    expect(headerCollapsed(run, new Set([run]), none, false)).toBe(true);
+  });
+
+  it("records a finished run's open in `opened` and an active run's close in `collapsed`", () => {
+    expect(setHeaderCollapsed({ collapsed: [], opened: [] }, run, false, true)).toEqual({
+      collapsed: [],
+      opened: [run],
+    });
+    expect(setHeaderCollapsed({ collapsed: [], opened: [] }, run, true)).toEqual({
+      collapsed: [run],
+      opened: [],
+    });
+  });
+});
+
+describe("pruneRunKeys", () => {
+  const ref = (host: string, id: string) => JSON.stringify([host, id]);
+  const listed = new Set([ref("mac", "a")]);
+  const loaded = (hostId: string) => hostId === "mac";
+
+  it("drops run and fold keys of workspaces a loaded host no longer lists", () => {
+    const keys = [
+      `section:runs:run:${ref("mac", "a")}`,
+      `section:runs:run:${ref("mac", "gone")}`,
+      `section:runs:done:${ref("mac", "gone")}`,
+      `section:runs:done:${ref("mac", "a")}`,
+    ];
+    expect(pruneRunKeys(keys, listed, loaded)).toEqual([
+      `section:runs:run:${ref("mac", "a")}`,
+      `section:runs:done:${ref("mac", "a")}`,
+    ]);
+  });
+
+  it("keeps keys of hosts that haven't loaded, section keys and other modes' keys", () => {
+    const keys = [
+      `section:runs:run:${ref("pi", "x")}`,
+      "section:runs:active",
+      "section:runs:finished",
+      "section:ship:flight",
+      "section:runs:run:not-a-ref",
+    ];
+    expect(pruneRunKeys(keys, listed, loaded)).toEqual(keys);
+  });
+
+  it("keeps at most the newest 300 keys", () => {
+    const keys = Array.from({ length: HEADER_KEYS_MAX + 5 }, (_, index) => `section:x:${index}`);
+    const pruned = pruneRunKeys(keys, listed, loaded);
+    expect(pruned).toHaveLength(HEADER_KEYS_MAX);
+    expect(pruned[0]).toBe("section:x:5");
+  });
+
+  it("prunes both header lists of a view document and leaves the rest", () => {
+    const doc = {
+      mode: "runs" as const,
+      collapsed: [`section:runs:run:${ref("mac", "gone")}`, "section:focus:today"],
+      opened: [`section:runs:done:${ref("mac", "gone")}`],
+      expanded: ["folder:x"],
+    };
+    expect(pruneViewKeys(doc, listed, loaded)).toEqual({
+      mode: "runs",
+      collapsed: ["section:focus:today"],
+      opened: [],
+      expanded: ["folder:x"],
+    });
+    expect(pruneViewKeys({ mode: "runs" }, listed, loaded)).toEqual({ mode: "runs" });
   });
 });

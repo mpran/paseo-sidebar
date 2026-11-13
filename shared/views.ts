@@ -1,6 +1,7 @@
 import { sameValue } from "./equal";
+import { parsePlacementKey } from "./placement";
 import { type Indicator, worstIndicator } from "./status";
-import type { GroupBy, ShownAbove } from "./layout";
+import type { GroupBy, ShownAbove, ViewState } from "./layout";
 import type { QueueAction, QueueRow } from "./queues";
 import { contains, coveringAgents } from "./search";
 import {
@@ -563,8 +564,15 @@ const STARTS_COLLAPSED = new Set([
 
 export const HEADER_KEYS_MAX = 300;
 
+const RUN_PREFIX = "section:runs:run:";
+const DONE_PREFIX = "section:runs:done:";
+
+/**
+ * Collapsed until opened: the fixed queue headers and every Runs done fold. A finished run's
+ * block also starts collapsed; only its run state knows, so callers pass that as the default.
+ */
 export function startsCollapsed(key: string): boolean {
-  return STARTS_COLLAPSED.has(key);
+  return STARTS_COLLAPSED.has(key) || key.startsWith(DONE_PREFIX);
 }
 
 /** Collapsed when default-collapsed and not opened, or default-open and closed. */
@@ -572,8 +580,9 @@ export function headerCollapsed(
   key: string,
   collapsed: ReadonlySet<string>,
   opened: ReadonlySet<string>,
+  defaultCollapsed = startsCollapsed(key),
 ): boolean {
-  return startsCollapsed(key) ? !opened.has(key) : collapsed.has(key);
+  return defaultCollapsed ? !opened.has(key) : collapsed.has(key);
 }
 
 function withKey(list: readonly string[], key: string, present: boolean): string[] {
@@ -588,10 +597,47 @@ export function setHeaderCollapsed(
   lists: { collapsed: readonly string[]; opened: readonly string[] },
   key: string,
   collapsed: boolean,
+  defaultCollapsed = startsCollapsed(key),
 ): { collapsed: string[]; opened: string[] } {
-  if (startsCollapsed(key))
+  if (defaultCollapsed)
     return { collapsed: [...lists.collapsed], opened: withKey(lists.opened, key, !collapsed) };
   return { collapsed: withKey(lists.collapsed, key, collapsed), opened: [...lists.opened] };
+}
+
+/** The workspace ref key a Runs block or done fold key is about, or null for any other key. */
+function runKeyWorkspace(key: string): string | null {
+  const prefix = key.startsWith(RUN_PREFIX) ? RUN_PREFIX : key.startsWith(DONE_PREFIX) ? DONE_PREFIX : null;
+  return prefix === null ? null : key.slice(prefix.length);
+}
+
+/**
+ * A header list without the Runs keys of workspaces a loaded host no longer lists, capped at the
+ * newest 300. Keys of hosts that haven't loaded stay: a partial list looks like removals.
+ */
+export function pruneRunKeys(
+  keys: readonly string[],
+  listed: ReadonlySet<string>,
+  loaded: (hostId: string) => boolean,
+): string[] {
+  const kept = keys.filter((key) => {
+    const workspaceKey = runKeyWorkspace(key);
+    if (workspaceKey === null || listed.has(workspaceKey)) return true;
+    const hostId = parsePlacementKey(workspaceKey)?.hostId;
+    return hostId === undefined || !loaded(hostId);
+  });
+  return kept.slice(-HEADER_KEYS_MAX);
+}
+
+/** A view document about to be saved, its header lists pruned (`pruneRunKeys`). */
+export function pruneViewKeys(
+  state: ViewState,
+  listed: ReadonlySet<string>,
+  loaded: (hostId: string) => boolean,
+): ViewState {
+  const next = { ...state };
+  if (state.collapsed) next.collapsed = pruneRunKeys(state.collapsed, listed, loaded);
+  if (state.opened) next.opened = pruneRunKeys(state.opened, listed, loaded);
+  return next;
 }
 
 function recencyOf(workspace: WorkspaceInfo, midnight: number): RecencyId {
