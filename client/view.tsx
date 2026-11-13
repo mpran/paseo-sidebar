@@ -1,5 +1,5 @@
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
-import { usePaseo } from "@getpaseo/plugin/client";
+import { openExternalUrl, usePaseo } from "@getpaseo/plugin/client";
 import { Icon, Loading, ScrollView, TextInput, copyText } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -25,6 +25,7 @@ import {
   touchMenus,
 } from "../shared/menu-items";
 import { type LayoutOp, newFolderId } from "../shared/ops";
+import { FEED_MESSAGES, type PrFeedStore, createPrFeedStore } from "../shared/pr";
 import { searchTerms, searchTree, withOverrides } from "../shared/search";
 import {
   TOP_LEVEL,
@@ -65,6 +66,14 @@ import { ClockContext, useMinuteClock } from "./use-clock";
 import { Toast, useViewToast } from "./toast";
 import { useAgentTitles, useEntities } from "./use-entities";
 import { useLayout } from "./use-layout";
+import {
+  PrFeed,
+  PrFeedBoundary,
+  PrFeedContext,
+  useFeedBar,
+  usePrFrom,
+  usePrSearchText,
+} from "./use-pr-feed";
 import { useViewState } from "./use-view-state";
 import {
   type ContextMenuPoint,
@@ -128,6 +137,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const touch = touchMenus(compact, Platform.OS);
   const paseo = usePaseo();
   const entities = useEntities();
+  const [prStore] = useState(createPrFeedStore);
   const { settings, run } = useLayout(entities.liveProjectKeys);
   const editable = settings.status === "ready";
   // useSettings parses a new `values` object on every render; the revision tracks its content.
@@ -227,13 +237,14 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const terms = useMemo(() => (termsKey === "" ? [] : termsKey.split("\n")), [termsKey]);
   const searching = terms.length > 0;
   const agentTitles = useAgentTitles(searching);
+  const prText = usePrSearchText(prStore, searching);
   const search = useMemo(
-    () => searchTree(mode === "open" ? [] : modeTree, terms, agentTitles),
-    [mode, modeTree, terms, agentTitles],
+    () => searchTree(mode === "open" ? [] : modeTree, terms, agentTitles, prText),
+    [mode, modeTree, terms, agentTitles, prText],
   );
   const sectionSearch = useMemo(
-    () => searchSections(sections, terms, agentTitles, index),
-    [sections, terms, agentTitles, index],
+    () => searchSections(sections, terms, agentTitles, index, prText),
+    [sections, terms, agentTitles, index, prText],
   );
   // Rows toggled while searching. They belong to one query and never reach the saved state.
   const [overrides, setOverrides] = useState<{
@@ -505,6 +516,20 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       }
     },
     [entities.workspaceRefs, paseo, show],
+  );
+
+  /** Called straight from the press, so the browser allows the new tab. */
+  const openPr = useCallback(
+    (url: string) => {
+      const failed = (error: unknown) =>
+        show({ message: `Couldn't open the pull request: ${message(error)}`, error: true });
+      try {
+        openExternalUrl(url).catch(failed);
+      } catch (error) {
+        failed(error);
+      }
+    },
+    [show],
   );
 
   // ---------------------------------------------------------------- menus
@@ -802,6 +827,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             );
           else if (action === "showInFolders")
             next(() => showInFolders(workspace.workspaceKey));
+          else if (action === "openPr") {
+            const pr = prStore.pr(workspace.workspaceKey);
+            if (pr) openPr(pr.url);
+          }
           else if (action === "copyBranch" && workspace.branch) {
             const branch = workspace.branch;
             copyText(branch).then(
@@ -845,6 +874,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       moveTo,
       navigation,
       openPicker,
+      openPr,
+      prStore,
       refocus,
       reveal,
       runLayout,
@@ -1056,6 +1087,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     dropLeave(target: string) {
       setDropTarget((current) => (current?.target === target ? null : current));
     },
+    openPr(url: string) {
+      openPr(url);
+    },
     drop(folderId: string | null) {
       const current = dragRef.current;
       handlers.dragEnd();
@@ -1088,6 +1122,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       dropOver: (target, verdict) => latest.current.dropOver(target, verdict),
       dropLeave: (target) => latest.current.dropLeave(target),
       drop: (folderId) => latest.current.drop(folderId),
+      openPr: (url) => latest.current.openPr(url),
     }),
     [theme, compact, touch, dense, dragEnabled],
   );
@@ -1244,6 +1279,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     renderedRows.push(<EmptyRow key="none-open" depth={0} label="No open workspaces" theme={theme} />);
 
   const menuRow = menu ? rowByKey.get(menu.key) : undefined;
+  const menuPr = usePrFrom(prStore, menuRow?.kind === "workspace" ? menuRow.node.workspaceKey : null);
   const menuEntries = menuRow
     ? menuFor(
         menuRow.kind === "folder"
@@ -1260,6 +1296,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                   pinned: menuRow.node.pinned,
                   branch: menuRow.node.branch,
                   showInFolders: menuRow.node.detail !== undefined,
+                  pr: menuPr,
                 }
               : {
                   kind: "section",
@@ -1570,6 +1607,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           </>
         )}
       </View>
+      <PrFeedBoundary store={prStore}>
+        <PrFeed store={prStore} />
+      </PrFeedBoundary>
+      <FeedBar store={prStore} theme={theme} compact={compact} />
       <View
         style={{
           minWidth: 0,
@@ -1657,14 +1698,16 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         >
           <ClockContext.Provider value={now}>
             <RowContext.Provider value={environment}>
-              <View
-                ref={list}
-                collapsable={false}
-                {...(isWeb && !compact ? keyDownProps(onKey) : {})}
-                accessibilityLabel={mode === "open" ? "Open workspaces" : "Folders and projects"}
-              >
-                {renderedRows}
-              </View>
+              <PrFeedContext.Provider value={prStore}>
+                <View
+                  ref={list}
+                  collapsable={false}
+                  {...(isWeb && !compact ? keyDownProps(onKey) : {})}
+                  accessibilityLabel={mode === "open" ? "Open workspaces" : "Folders and projects"}
+                >
+                  {renderedRows}
+                </View>
+              </PrFeedContext.Provider>
             </RowContext.Provider>
           </ClockContext.Provider>
           {mode === "open" ? null : (
@@ -1756,6 +1799,71 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           </Popover>
         )
       ) : null}
+    </View>
+  );
+}
+
+/**
+ * "PR and CI status unavailable", below the switcher bar and above search. Dismissing hides it
+ * for the session; it returns once the error changes, including a new failure after recovery.
+ */
+function FeedBar({
+  store,
+  theme,
+  compact,
+}: {
+  store: PrFeedStore;
+  theme: PluginSidebarViewProps["theme"];
+  compact: boolean;
+}) {
+  const error = useFeedBar(store);
+  if (error === null) return null;
+  const muted = theme.colors.foregroundMuted;
+  return (
+    <View
+      role="status"
+      accessibilityLiveRegion="polite"
+      style={{
+        flexDirection: "row",
+        alignItems: "flex-start",
+        gap: 6,
+        marginTop: 2,
+        marginHorizontal: 8,
+        paddingVertical: 4,
+        paddingLeft: 8,
+        paddingRight: 4,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface1,
+      }}
+    >
+      <View style={{ marginTop: 1 }}>
+        <Icon name="CircleAlert" size={12} color={theme.colors.statusWarning} />
+      </View>
+      <Text style={{ flex: 1, minWidth: 0, color: muted, fontSize: 11, lineHeight: 14 }}>
+        {FEED_MESSAGES[error]}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Dismiss"
+        hitSlop={6}
+        onPress={store.dismiss}
+        style={(state) => ({
+          width: compact ? 28 : 16,
+          height: compact ? 28 : 16,
+          marginVertical: compact ? -7 : 0,
+          borderRadius: 4,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor:
+            (state as { hovered?: boolean }).hovered || state.pressed
+              ? theme.colors.surface2
+              : undefined,
+        })}
+      >
+        <Icon name="X" size={12} color={muted} />
+      </Pressable>
     </View>
   );
 }

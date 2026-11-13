@@ -21,11 +21,25 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { DragSubject } from "../shared/drop";
+import {
+  type CiSummary,
+  type PrInfo,
+  ciColor,
+  ciGlyph,
+  ciTooltip,
+  prAccessibility,
+  prColor,
+  prGlyph,
+  prNumberMatches,
+  prStateWord,
+  prTooltip,
+} from "../shared/pr";
 import { highlightSegments } from "../shared/search";
 import { type Indicator, dotStyle } from "../shared/status";
 import type { TreeRow } from "../shared/tree";
 import { type StatusCounts, countEntries, countsSummary, relativeTime } from "../shared/views";
 import { useNow } from "./use-clock";
+import { usePr } from "./use-pr-feed";
 import {
   type ContextMenuPoint,
   type DropVerdict,
@@ -63,6 +77,8 @@ export interface RowEnvironment {
   dropOver(target: string, verdict: DropVerdict): void;
   dropLeave(target: string): void;
   drop(folderId: string | null): void;
+  /** Opens a pull request in the browser; a failure shows a toast. */
+  openPr(url: string): void;
 }
 
 export const RowContext = createContext<RowEnvironment | null>(null);
@@ -308,6 +324,7 @@ function accessibleLabel(
   row: NodeRow,
   agentLines: readonly string[] | null,
   counts: StatusCounts | null,
+  pr: PrInfo | null,
 ): string {
   const status = counts
     ? `, ${countsSummary(counts)}`
@@ -325,6 +342,7 @@ function accessibleLabel(
       if (node.detail?.context) parts.push(node.detail.context);
       else if (node.branch) parts.push(`branch ${node.branch}`);
       if (node.projectName) parts.push(`project ${node.projectName}`);
+      if (pr) parts.push(prAccessibility(pr).replace(/^, /, ""));
       if (node.detail?.workerOf) parts.push(`worker of ${node.detail.workerOf}`);
       if (node.pinned) parts.push("pinned");
       if (node.workers.length > 0) parts.push(plural(node.workers.length, "worker"));
@@ -398,6 +416,99 @@ function Counts({ counts, theme }: { counts: StatusCounts; theme: PluginTheme })
   );
 }
 
+const PR_GLYPH = 10;
+
+/**
+ * Glyph and `#N` for a workspace's pull request. On desktop it is its own target: pressing it
+ * opens the PR without navigating, and hovering swaps the glyph for ExternalLink. On touch it is
+ * part of the row; the PR opens from the menu.
+ */
+function PrBadge({
+  pr,
+  theme,
+  pressable,
+  number,
+  words,
+  highlight,
+  lineHeight,
+  onOpen,
+}: {
+  pr: PrInfo;
+  theme: PluginTheme;
+  pressable: boolean;
+  /** Show `#N` beside the glyph. */
+  number: boolean;
+  /** Add the muted state word after `#N` (draft, merged, closed). */
+  words: boolean;
+  highlight: readonly string[] | null;
+  lineHeight: number;
+  onOpen(url: string): void;
+}) {
+  const node = useRef<View | null>(null);
+  const [hovered, setHovered] = useState(false);
+  const tooltip = prTooltip(pr);
+  useEffect(() => setTooltip(node.current, tooltip), [tooltip, pressable]);
+  const lit = pressable && hovered;
+  const word = words ? prStateWord(pr.state) : null;
+  const content = (
+    <>
+      {lit ? (
+        <Icon name="ExternalLink" size={PR_GLYPH} color={theme.colors.foreground} />
+      ) : (
+        <Icon name={prGlyph(pr.state)} size={PR_GLYPH} color={prColor(pr.state, theme.colors)} />
+      )}
+      {number ? (
+        <Text
+          numberOfLines={1}
+          selectable={false}
+          style={{
+            color: lit ? theme.colors.foreground : theme.colors.foregroundMuted,
+            fontSize: 11,
+            lineHeight,
+          }}
+        >
+          <Highlighted text={`#${pr.number}`} terms={highlight} theme={theme} />
+          {word ? ` ${word}` : null}
+        </Text>
+      ) : null}
+    </>
+  );
+  const style = { flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 } as const;
+  if (!pressable)
+    return (
+      <View ref={node} style={style}>
+        {content}
+      </View>
+    );
+  return (
+    <Pressable
+      ref={node}
+      accessibilityRole="link"
+      accessibilityLabel={`Open pull request ${pr.number}`}
+      focusable={false}
+      hitSlop={4}
+      onPress={() => onOpen(pr.url)}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
+      style={{ ...style, borderRadius: 3 }}
+    >
+      {content}
+    </Pressable>
+  );
+}
+
+/** Passed, failed or running checks; the tooltip spells out the counts. */
+function CiGlyph({ ci, theme }: { ci: CiSummary; theme: PluginTheme }) {
+  const node = useRef<View | null>(null);
+  const tooltip = ciTooltip(ci);
+  useEffect(() => setTooltip(node.current, tooltip), [tooltip]);
+  return (
+    <View ref={node} style={{ flexShrink: 0 }}>
+      <Icon name={ciGlyph(ci.state)} size={PR_GLYPH} color={ciColor(ci.state, theme.colors)} />
+    </View>
+  );
+}
+
 export const Row = memo(function Row({
   row,
   selected,
@@ -465,6 +576,7 @@ export const Row = memo(function Row({
 
   const workspace = row.kind === "workspace" ? row.node : null;
   const section = row.kind === "section" ? row.node : null;
+  const pr = usePr(workspace?.workspaceKey ?? null);
   const detail = workspace?.detail ?? null;
   // One line per workspace: Display → Compact, desktop only.
   const dense = workspace !== null && env.dense;
@@ -566,6 +678,34 @@ export const Row = memo(function Row({
   );
 
   const secondaryText = { flexShrink: 1, color: muted, fontSize: 11, lineHeight: 14 } as const;
+  const separator = (
+    <Text selectable={false} style={{ color: muted, fontSize: 11, lineHeight: 14, flexShrink: 0 }}>
+      ·
+    </Text>
+  );
+  /** Branch or context · PR badge · CI glyph, the order of Paseo's own meta line. */
+  const prMeta = (after: boolean) =>
+    pr ? (
+      <>
+        {after ? separator : null}
+        <PrBadge
+          pr={pr}
+          theme={theme}
+          pressable={!touch}
+          number
+          words
+          highlight={highlight}
+          lineHeight={14}
+          onOpen={env.openPr}
+        />
+        {pr.ci ? (
+          <>
+            {separator}
+            <CiGlyph ci={pr.ci} theme={theme} />
+          </>
+        ) : null}
+      </>
+    ) : null;
   let secondary: ReactNode = null;
   if (workspace && twoLines) {
     const extras: string[] = [];
@@ -581,6 +721,7 @@ export const Row = memo(function Row({
             <Highlighted text={detail.context} terms={highlight} theme={theme} />
             {extras.length > 0 ? ` · ${extras.join(" · ")}` : null}
           </Text>
+          {prMeta(true)}
         </View>
       ) : (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}>
@@ -597,6 +738,8 @@ export const Row = memo(function Row({
             ) : null}
             {extras.length > 0 ? `${workspace.branch ? " · " : ""}${extras.join(" · ")}` : null}
           </Text>
+          {/* The project name already ends with its own separator. */}
+          {prMeta(!!workspace.branch || extras.length > 0)}
         </View>
       );
   }
@@ -615,9 +758,26 @@ export const Row = memo(function Row({
   else if (section) count = section.count;
   const since = detail?.since ?? null;
   const showCounts = counts !== null && countEntries(counts).length > 0;
+  // Compact: PR state then CI, no words; `#N` only while the query matches it.
+  const prMini =
+    dense && pr ? (
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+        <PrBadge
+          pr={pr}
+          theme={theme}
+          pressable={!touch}
+          number={highlight !== null && prNumberMatches(pr, highlight)}
+          words={false}
+          highlight={highlight}
+          lineHeight={16}
+          onOpen={env.openPr}
+        />
+        {pr.ci ? <CiGlyph ci={pr.ci} theme={theme} /> : null}
+      </View>
+    ) : null;
 
   const trail =
-    showCounts || row.aggregate || count !== null || since !== null ? (
+    showCounts || row.aggregate || count !== null || since !== null || prMini ? (
       <View
         style={{
           flexDirection: "row",
@@ -630,6 +790,7 @@ export const Row = memo(function Row({
           marginRight: !compact && showKebab ? 18 : 0,
         }}
       >
+        {prMini}
         {showCounts && counts ? (
           <Counts counts={counts} theme={theme} />
         ) : (
@@ -709,7 +870,7 @@ export const Row = memo(function Row({
       <Pressable
         ref={(node) => env.register(`focus:${row.key}`, node)}
         accessibilityRole="button"
-        accessibilityLabel={accessibleLabel(row, agentLines, showCounts ? counts : null)}
+        accessibilityLabel={accessibleLabel(row, agentLines, showCounts ? counts : null, pr)}
         accessibilityState={{
           expanded: row.expandable ? row.expanded : undefined,
           selected,
