@@ -99,7 +99,7 @@ export function usePrSearchText(
 
 // ------------------------------------------------------------------ subscriptions
 
-/** One online host's feed; the state machine lives in shared/pr-feed. */
+/** One online host's feed; the state machine lives in shared/feed, the codec in shared/pr-feed. */
 function HostFeed({ serverId, store }: { serverId: string; store: PrFeedStore }): null {
   useEffect(() => {
     // getPaseoClient on every call, so a retry after a connection change uses the new one.
