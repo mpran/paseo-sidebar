@@ -35,10 +35,15 @@ export function deleteFolderConfirmation(input: {
   };
 }
 
-export function archiveConfirmation(workspaceName: string): Confirmation {
+/** `reasons`: the work archiving loses, e.g. "uncommitted changes"; none says nothing more. */
+export function archiveConfirmation(
+  workspaceName: string,
+  reasons: readonly string[] = [],
+): Confirmation {
+  const work = reasons.length > 0 ? `It has ${reasons.join(" and ")}. ` : "";
   return {
     title: `Archive ${quoted(workspaceName)}?`,
-    message: "Its agents and terminals stop. This can't be undone from here.",
+    message: `${work}Its agents and terminals stop. This can't be undone from here.`,
     confirmLabel: "Archive",
   };
 }

@@ -50,4 +50,18 @@ describe("archiveConfirmation", () => {
       confirmLabel: "Archive",
     });
   });
+
+  it("names the work it would lose", () => {
+    expect(archiveConfirmation("Fix login", ["uncommitted changes"]).message).toBe(
+      "It has uncommitted changes. Its agents and terminals stop. This can't be undone from here.",
+    );
+    expect(
+      archiveConfirmation("Fix login", ["uncommitted changes", "2 commits not pushed"]).message,
+    ).toBe(
+      "It has uncommitted changes and 2 commits not pushed. Its agents and terminals stop. This can't be undone from here.",
+    );
+    expect(archiveConfirmation("Fix login", []).message).toBe(
+      "Its agents and terminals stop. This can't be undone from here.",
+    );
+  });
 });

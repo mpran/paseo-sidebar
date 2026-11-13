@@ -7,6 +7,7 @@ import {
   focusSections,
   indexTree,
   naturalSection,
+  nextHeld,
   nextHold,
   shortName,
 } from "../shared/views";
@@ -356,5 +357,18 @@ describe("nextHold and activeHold", () => {
     expect(activeHold(held, null)).toBeNull();
     expect(activeHold(held, key("o"))).toBeNull();
     expect(activeHold(held, key("r"))).toBe(held);
+  });
+});
+
+describe("nextHeld", () => {
+  const capture = (key: string) => () => ({ workspaceKey: key, value: 1 });
+
+  it("captures the workspace that opens, keeps it while open, drops it when it closes", () => {
+    const held = nextHeld(null, null, key("a"), capture(key("a")));
+    expect(held).toEqual({ workspaceKey: key("a"), value: 1 });
+    expect(nextHeld(held, key("b"), key("a"), capture(key("a")))).toBe(held);
+    expect(nextHeld(held, key("a"), null, capture("x"))).toBeNull();
+    expect(nextHeld(held, key("b"), null, capture("x"))).toBe(held);
+    expect(nextHeld(held, key("a"), key("b"), () => null)).toBeNull();
   });
 });

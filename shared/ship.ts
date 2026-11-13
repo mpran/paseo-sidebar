@@ -273,3 +273,17 @@ export function shipSearchText(prs: ReadonlyMap<string, PrInfo>): ReadonlyMap<st
   for (const [key, pr] of prs) if (pr.failing.length > 0) result.set(key, pr.failing.join(" "));
   return result;
 }
+
+/** The list's empty state: PR data missing, no search match, or nothing to ship. */
+export function shipEmpty(state: { unavailable: boolean; searching: boolean }): {
+  title: string;
+  body: string | null;
+} {
+  if (state.unavailable)
+    return {
+      title: "Pull request status is unavailable",
+      body: "Ship needs PR data from Paseo. The other views still work.",
+    };
+  if (state.searching) return { title: "No matches", body: null };
+  return { title: "No pull requests", body: "Nothing open, nothing unpushed." };
+}

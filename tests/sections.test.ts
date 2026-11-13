@@ -140,3 +140,15 @@ describe("searchSections by PR number", () => {
     expect(searchSections(sections, ["412"], NO_AGENTS, world.index).matches.size).toBe(0);
   });
 });
+
+describe("searchSections: extra text", () => {
+  it("matches a row on its mode's extra text", () => {
+    const { sections } = focusSections(world, null);
+    const extra = new Map([[key("dock"), "lint e2e"]]);
+    const result = searchSections(sections, ["e2e"], NO_AGENTS, world.index, new Map(), extra);
+    expect(result.sections.flatMap((section) => section.children.map((row) => row.workspaceKey))).toEqual([
+      key("dock"),
+    ]);
+    expect(result.matches.size).toBe(1);
+  });
+});

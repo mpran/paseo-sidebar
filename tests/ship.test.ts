@@ -6,6 +6,7 @@ import { ciGate, conflictGate, lineText, reviewGate, sizeGate } from "../shared/
 import {
   type ShipInput,
   captureShipHold,
+  shipEmpty,
   shipBucket,
   shipSearchText,
   shipSections,
@@ -486,5 +487,19 @@ describe("shipStrip and search", () => {
   it("matches failing check names", () => {
     const text = shipSearchText(new Map([[key("a"), pr({ failing: ["lint", "e2e"] })], [key("b"), pr()]]));
     expect(text).toEqual(new Map([[key("a"), "lint e2e"]]));
+  });
+});
+
+describe("shipEmpty", () => {
+  it("explains an empty Ship", () => {
+    expect(shipEmpty({ unavailable: false, searching: false })).toEqual({
+      title: "No pull requests",
+      body: "Nothing open, nothing unpushed.",
+    });
+    expect(shipEmpty({ unavailable: true, searching: false })).toEqual({
+      title: "Pull request status is unavailable",
+      body: "Ship needs PR data from Paseo. The other views still work.",
+    });
+    expect(shipEmpty({ unavailable: false, searching: true })).toEqual({ title: "No matches", body: null });
   });
 });

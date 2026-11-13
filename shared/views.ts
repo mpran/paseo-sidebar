@@ -323,9 +323,24 @@ export function nextHold(
   before: WorkspaceInfo | undefined,
   midnight: number,
 ): Hold | null {
+  return nextHeld(previous, previousKey, activeKey, () =>
+    before ? captureHold(before, midnight) : null,
+  );
+}
+
+/**
+ * Any hold after the open workspace changed from `previousKey` to `activeKey`: kept while its
+ * workspace stays open, dropped when that one closes, captured afresh for a newly opened one.
+ */
+export function nextHeld<T extends { workspaceKey: string }>(
+  previous: T | null,
+  previousKey: string | null,
+  activeKey: string | null,
+  capture: () => T | null,
+): T | null {
   if (activeKey === null) return previous?.workspaceKey === previousKey ? null : previous;
   if (previous?.workspaceKey === activeKey) return previous;
-  return before ? captureHold(before, midnight) : null;
+  return capture();
 }
 
 /** The hold, only while its workspace is the open one. */
@@ -859,9 +874,9 @@ export interface SectionSearch {
 
 /**
  * Focus sections or All open groups filtered to `terms` (from `searchTerms`). Each term must
- * match the row's title, branch, context line, project name, PR number (`#N`, from `prText`) or
- * one of its agents' titles. Headers stay above their remaining rows; a coordinator stays to
- * reach a matching worker.
+ * match the row's title, branch, context line, project name, PR number (`#N`, from `prText`),
+ * the mode's extra text (`extraText`, by workspace ref key) or one of its agents' titles.
+ * Headers stay above their remaining rows; a coordinator stays to reach a matching worker.
  */
 export function searchSections(
   sections: readonly SectionNode[],
@@ -869,6 +884,7 @@ export function searchSections(
   agentTitles: ReadonlyMap<string, readonly string[]>,
   index: TreeIndex,
   prText: ReadonlyMap<string, string> = new Map(),
+  extraText: ReadonlyMap<string, string> = new Map(),
 ): SectionSearch {
   const matches = new Set<string>();
   const agentLines = new Map<string, readonly string[]>();
@@ -884,6 +900,7 @@ export function searchSections(
       node.detail?.context ?? null,
       index.projectName.get(node.projectKey) ?? null,
       prText.get(node.workspaceKey) ?? null,
+      extraText.get(node.workspaceKey) ?? null,
     ];
     const missing = terms.filter((term) => !fields.some((field) => contains(field, term)));
     const agents =
