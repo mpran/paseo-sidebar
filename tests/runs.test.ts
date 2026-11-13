@@ -207,6 +207,17 @@ describe("coordinatorAgent", () => {
     ).toBe(key("a-new"));
     expect(coordinatorAgent(run, [])).toBeNull();
   });
+
+  it("passes over a closed agent, even the newest", () => {
+    const view = input(
+      [ws("r", "brain"), ws("w1", "brain", workerOf("a-old")), ws("w2", "brain", workerOf("a-new"))],
+      [agent("a-old", "r"), agent("a-new", "r")],
+    );
+    const run = findRuns(view).runs[0]!;
+    const closed = detail("a-new", "r", { lastActivityAt: t(2), status: "closed" });
+    expect(coordinatorAgent(run, [detail("a-old", "r", { lastActivityAt: t(1) }), closed])?.key).toBe(key("a-old"));
+    expect(coordinatorAgent(run, [closed])).toBeNull();
+  });
 });
 
 describe("runsSections", () => {

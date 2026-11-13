@@ -143,13 +143,16 @@ export function findRun(rootKey: string, input: ViewInput): Run | null {
   return findRuns(input).runs.find((run) => run.root.key === rootKey) ?? null;
 }
 
-/** The run's coordinator agent: the parent agent its direct workers name, latest active first. */
+/**
+ * The run's coordinator agent: an open parent agent its direct workers name, latest active
+ * first.
+ */
 export function coordinatorAgent(run: Run, agents: readonly AgentDetail[]): AgentDetail | null {
   const named = new Set(
     (run.workersOf.get(run.root.key) ?? []).flatMap((worker) => worker.parentAgentKey ?? []),
   );
   const candidates = agents
-    .filter((agent) => named.has(agent.key))
+    .filter((agent) => named.has(agent.key) && agent.status !== "closed")
     .sort(
       (left, right) =>
         (right.lastActivityAt ?? -Infinity) - (left.lastActivityAt ?? -Infinity) ||
@@ -456,7 +459,7 @@ function headerActions(context: Context, run: Run): QueueAction[] {
   }
   const agent = coordinatorAgent(run, context.input.agents);
   if (needsAnswer(run.root.indicator, agent)) return [ANSWER];
-  if (agent === null || agent.status === "closed") return [];
+  if (agent === null) return [];
   return [
     { id: "prompt", label: "Ask for status", icon: "Send", kind: "default", prompt: STATUS_PROMPT, agentKey: agent.key },
   ];
