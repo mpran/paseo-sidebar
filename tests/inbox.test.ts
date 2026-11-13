@@ -11,7 +11,8 @@ import {
   inboxStrip,
   waitTime,
 } from "../shared/inbox";
-import type { PrInfo } from "../shared/pr";
+import type { GitInfo } from "../shared/git";
+import type { FeedHealth, PrInfo } from "../shared/pr";
 import { RETRY_PROMPT } from "../shared/prompts";
 import { type SectionNode, searchSections, startsCollapsed } from "../shared/views";
 import { HOUR, MIN, NOW, agent as coordinatorAgent, input, key, workerOf, ws } from "./fixtures";
@@ -57,6 +58,8 @@ function build(
     feed?: Record<string, AgentFeedEntry> | null;
     ready?: boolean;
     prs?: Record<string, PrInfo>;
+    gits?: Record<string, GitInfo>;
+    health?: FeedHealth;
     parents?: ReturnType<typeof coordinatorAgent>[];
   } = {},
 ): InboxInput {
@@ -64,6 +67,8 @@ function build(
   return {
     ...base,
     prs: new Map(Object.entries(options.prs ?? {}).map(([id, pr]) => [key(id), pr])),
+    gits: new Map(Object.entries(options.gits ?? {}).map(([id, git]) => [key(id), git])),
+    health: options.health ?? { pr: true, git: true },
     agents: options.agents ?? [],
     feed:
       options.feed === null
@@ -386,6 +391,22 @@ describe("Inbox sections", () => {
       { kind: "glyph", icon: "Workflow", tone: "warning", text: null, tooltip: "Coordinator: 2 workers wait on this" },
       { kind: "text", text: "Coordinator: 2 workers wait on this", tone: "warning" },
     ]);
+  });
+
+  it("gives every row the archive risk for its menu while the git family is healthy", () => {
+    const dirty: GitInfo = { runtime: { dirty: true, ahead: 0, aheadOfBase: null, branch: "b" }, scripts: [] };
+    const workspaces = [ws("w", "brain", { indicator: "failed" }), ws("d", "brain", { indicator: "attention" })];
+    const healthy = inboxSections(build(workspaces, { gits: { w: dirty } }));
+    expect(find(healthy.sections, "failed")?.children[0]?.queue?.risk).toEqual({
+      reasons: ["uncommitted changes"],
+      branchDeleted: false,
+    });
+    expect(find(healthy.sections, "finished")?.children[0]?.queue?.risk).toEqual({
+      reasons: ["git status unknown"],
+      branchDeleted: false,
+    });
+    const broken = inboxSections(build(workspaces, { gits: { w: dirty }, health: { pr: true, git: false } }));
+    expect(find(broken.sections, "failed")?.children[0]?.queue?.risk).toBeUndefined();
   });
 
   it("keeps unchanged nodes and sections from the previous result", () => {

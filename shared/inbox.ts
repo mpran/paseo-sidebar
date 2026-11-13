@@ -1,5 +1,6 @@
 import type { AgentFeedEntry, PermissionRequest } from "./agent-feed";
 import type { AgentDetail } from "./entities";
+import { type GitInfo, archiveRisk } from "./git";
 import {
   permissionButtons,
   requestExcerpt,
@@ -7,7 +8,7 @@ import {
   requestSearchText,
   requestTitle,
 } from "./permissions";
-import { type CiState, type PrInfo, ciGlyph, ciTooltip } from "./pr";
+import { type CiState, type FeedHealth, type PrInfo, ciGlyph, ciTooltip } from "./pr";
 import { RETRY_PROMPT, agentsByWorkspace, primaryAgent } from "./prompts";
 import {
   type LinePart,
@@ -54,6 +55,9 @@ export function inboxSectionKey(id: InboxSectionId): string {
 export interface InboxInput extends ViewInput {
   /** PRs by workspace ref key; empty while the PR family is in error. */
   prs: ReadonlyMap<string, PrInfo>;
+  /** Git state by workspace ref key, for the row menu's archive risk. */
+  gits: ReadonlyMap<string, GitInfo>;
+  health: FeedHealth;
   /** Agent snapshots: background, mode, attention, status, and the refs to answer through. */
   agents: readonly AgentDetail[];
   /** Agent feed entries by agent ref key; null while the agent feed is in error. */
@@ -161,8 +165,13 @@ function rowFor(
   since: number | null,
   queue: QueueRow,
 ): WorkspaceNode {
-  const detail = { ...flatDetail(context.input, context.byKey, workspace, "status"), since };
-  return workspaceRow(workspace, key, { detail, queue });
+  const { input } = context;
+  const detail = { ...flatDetail(input, context.byKey, workspace, "status"), since };
+  // The row menu's archive warns with this; unknown while the git family is in error.
+  const risk = input.health.git
+    ? archiveRisk(input.prs.get(workspace.key) ?? null, input.gits.get(workspace.key) ?? null)
+    : null;
+  return workspaceRow(workspace, key, { detail, queue: risk ? { ...queue, risk } : queue });
 }
 
 function requestRow(
