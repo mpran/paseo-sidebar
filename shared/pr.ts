@@ -312,7 +312,30 @@ export function upsertPage(
     draft ??= draftOf(host);
     put(draft, parsed, host);
   }
-  return { host: draft ?? host, keys };
+  return { host: draft ? settle(draft, host) : host, keys };
+}
+
+function sameEntries<V>(left: ReadonlyMap<string, V>, right: ReadonlyMap<string, V>): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, value] of left) if (right.get(key) !== value) return false;
+  return true;
+}
+
+function sameKeys(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  return left.size === right.size && [...left].every((key) => right.has(key));
+}
+
+/** The draft with each family's collections of `host` kept where they didn't change. */
+function settle(draft: Draft, host: HostPrs): HostPrs {
+  const prsSame = sameEntries(draft.prs, host.prs) && sameKeys(draft.malformed, host.malformed);
+  const gitSame =
+    sameEntries(draft.git, host.git) && sameKeys(draft.gitMalformed, host.gitMalformed);
+  return {
+    prs: prsSame ? host.prs : draft.prs,
+    malformed: prsSame ? host.malformed : draft.malformed,
+    git: gitSame ? host.git : draft.git,
+    gitMalformed: gitSame ? host.gitMalformed : draft.gitMalformed,
+  };
 }
 
 function hasKey(host: HostPrs, key: string): boolean {
@@ -445,6 +468,11 @@ export function retryDelay(attempt: number): number {
  */
 export interface PrFeedStore {
   subscribe(listener: () => void): () => void;
+  /**
+   * Called when a PR, the PR family's error or a dismissal changes, not on git-only changes:
+   * for `pr`, `prs`, `searchText`, `status` and `bar` readers.
+   */
+  subscribePr(listener: () => void): () => void;
   /** The workspace's PR by ref key; null for every workspace while the PR family is in error. */
   pr(workspaceKey: string): PrInfo | null;
   /** Git and scripts by ref key; null for every workspace while the git family is in error. */
@@ -516,18 +544,31 @@ export function createPrFeedStore(): PrFeedStore {
   };
   const dismissed: Record<Family, number | null> = { pr: null, git: null };
 
-  const notify = () => {
+  const prListeners = new Set<() => void>();
+  /** Each host's PR map as `merged` was built from, to tell a git-only change apart. */
+  let mergedFrom = new Map<string, ReadonlyMap<string, PrInfo>>();
+
+  const notify = (prs: boolean) => {
     for (const listener of [...listeners]) listener();
+    if (prs) for (const listener of [...prListeners]) listener();
   };
   const changed = (hostsChanged: boolean, recovery = true) => {
+    let prsChanged = false;
     if (hostsChanged) {
-      merged = new Map();
-      mergedGit = new Map();
-      for (const host of hosts.values()) {
-        for (const [key, pr] of host.prs) merged.set(key, pr);
-        for (const [key, git] of host.git) mergedGit.set(key, git);
+      prsChanged =
+        mergedFrom.size !== hosts.size ||
+        [...hosts].some(([serverId, host]) => mergedFrom.get(serverId) !== host.prs);
+      if (prsChanged) {
+        merged = new Map();
+        mergedFrom = new Map();
+        for (const [serverId, host] of hosts) {
+          for (const [key, pr] of host.prs) merged.set(key, pr);
+          mergedFrom.set(serverId, host.prs);
+        }
+        textStale = true;
       }
-      textStale = true;
+      mergedGit = new Map();
+      for (const host of hosts.values()) for (const [key, git] of host.git) mergedGit.set(key, git);
     }
     const down = crashed || failing.size > 0;
     const values = [...hosts.values()];
@@ -544,9 +585,10 @@ export function createPrFeedStore(): PrFeedStore {
       ),
     };
     if (!hostsChanged && next.pr === status.pr && next.git === status.git) return;
+    const prStatusChanged = next.pr !== status.pr;
     status.pr = next.pr;
     status.git = next.git;
-    notify();
+    notify(prsChanged || prStatusChanged);
   };
 
   /** The families in a connection error; an order without the git family ignores it. */
@@ -579,6 +621,12 @@ export function createPrFeedStore(): PrFeedStore {
         listeners.delete(listener);
       };
     },
+    subscribePr(listener) {
+      prListeners.add(listener);
+      return () => {
+        prListeners.delete(listener);
+      };
+    },
     pr: (workspaceKey) => (status.pr.error ? null : (merged.get(workspaceKey) ?? null)),
     git: (workspaceKey) => (status.git.error ? null : (mergedGit.get(workspaceKey) ?? null)),
     prs: () => (status.pr.error ? NO_PRS : merged),
@@ -603,7 +651,7 @@ export function createPrFeedStore(): PrFeedStore {
       // A connection error is one for every family, so it hides for every mode.
       const hide = kind === "connection" ? connection(true) : (families(kind, true) ?? []);
       for (const family of hide) dismissed[family] = status[family].episode;
-      notify();
+      notify(true);
     },
     host: (serverId) => hosts.get(serverId) ?? EMPTY_HOST,
     setHost(serverId, host) {

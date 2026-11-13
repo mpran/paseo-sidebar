@@ -119,6 +119,33 @@ describe("feed store: families", () => {
     expect(store.gits()).toBe(gits);
   });
 
+  it("keeps the PR map and doesn't call PR listeners when only git changes", () => {
+    const store = loaded();
+    const prs = store.prs();
+    const gits = store.gits();
+    let all = 0;
+    let pr = 0;
+    store.subscribe(() => {
+      all += 1;
+    });
+    store.subscribePr(() => {
+      pr += 1;
+    });
+    store.setHost("mac", upsertHost(store.host("mac"), "mac", workspace("w1", { gitRuntime: { isDirty: false, aheadOfOrigin: 0 } })));
+    expect(store.gits()).not.toBe(gits);
+    expect(store.prs()).toBe(prs);
+    expect(all).toBe(1);
+    expect(pr).toBe(0);
+    const merged = workspace("w1", {
+      githubRuntime: {
+        pullRequest: { number: 412, url: "https://github.com/o/r/pull/412", title: "Rates", state: "merged", isMerged: true },
+      },
+    });
+    store.setHost("mac", upsertHost(store.host("mac"), "mac", merged));
+    expect(store.prs()).not.toBe(prs);
+    expect(pr).toBe(1);
+  });
+
   it("drops only the PR family on a PR schema error", () => {
     const store = loaded();
     store.setHost("mac", upsertHost(store.host("mac"), "mac", badPr("w2")));

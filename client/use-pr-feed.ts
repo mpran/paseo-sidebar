@@ -29,19 +29,22 @@ export const PrFeedContext = createContext<PrFeedStore | null>(null);
 const noSubscribe = () => () => {};
 
 export function usePrFrom(store: PrFeedStore | null, workspaceKey: string | null): PrInfo | null {
-  return useSyncExternalStore(store?.subscribe ?? noSubscribe, () =>
+  return useSyncExternalStore(store?.subscribePr ?? noSubscribe, () =>
     store && workspaceKey !== null ? store.pr(workspaceKey) : null,
   );
 }
 
-/** One row's PR. Rows re-render only when their own entry or the feed's error changes. */
+/**
+ * One row's PR. Rows re-render only when their own entry or the feed's error changes, and
+ * git-only changes don't call back at all.
+ */
 export function usePr(workspaceKey: string | null): PrInfo | null {
   return usePrFrom(useContext(PrFeedContext), workspaceKey);
 }
 
 /** The error the PR feed bar shows, or null. */
 export function useFeedBar(store: PrFeedStore): FeedErrorKind | null {
-  return useSyncExternalStore(store.subscribe, store.bar);
+  return useSyncExternalStore(store.subscribePr, store.bar);
 }
 
 /** The error a queue mode's bar shows, first in `order`, or null. */
@@ -77,7 +80,7 @@ export function usePrSearchText(
   store: PrFeedStore,
   enabled: boolean,
 ): ReadonlyMap<string, string> {
-  return useSyncExternalStore(store.subscribe, () => (enabled ? store.searchText() : NO_TEXT));
+  return useSyncExternalStore(store.subscribePr, () => (enabled ? store.searchText() : NO_TEXT));
 }
 
 // ------------------------------------------------------------------ subscriptions
