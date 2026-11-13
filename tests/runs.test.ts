@@ -682,6 +682,12 @@ describe("Runs search", () => {
     const found = searchSections(result.sections, ["worker", "2"], new Map(), input([]).index, new Map(), new Map(), { wholeRuns: true });
     expect(runsFoldsToOpen(found.sections, found.matches, result.done)).toEqual([doneFoldKey(key("r"))]);
   });
+
+  it("opens the fold of a done worker whose done sub-worker matches", () => {
+    const result = runsSections(runsInput(coordinated(), coordinatorAgents), []);
+    const found = searchSections(result.sections, ["sub"], new Map(), input([]).index, new Map(), new Map(), { wholeRuns: true });
+    expect(runsFoldsToOpen(found.sections, found.matches, result.done)).toContain(doneFoldKey(key("r")));
+  });
 });
 
 describe("Runs strip, footer and empty state", () => {

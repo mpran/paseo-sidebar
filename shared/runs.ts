@@ -597,15 +597,17 @@ export function flattenRuns(
   return rows;
 }
 
-/** Folds to open while searching: those holding a done worker that matches itself. */
+/** Folds to open while searching: those holding a done worker that matches, or one below it. */
 export function runsFoldsToOpen(
   sections: readonly SectionNode[],
   matches: ReadonlySet<string>,
   done: ReadonlySet<string>,
 ): string[] {
   const keys: string[] = [];
+  const matchesBelow = (node: WorkspaceNode): boolean =>
+    matches.has(node.key) || node.workers.some(matchesBelow);
   const visit = (parent: WorkspaceNode) => {
-    if (parent.workers.some((node) => done.has(node.key) && matches.has(node.key)))
+    if (parent.workers.some((node) => done.has(node.key) && matchesBelow(node)))
       keys.push(doneFoldKey(parent.workspaceKey));
     for (const node of parent.workers) visit(node);
   };
