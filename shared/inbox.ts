@@ -64,6 +64,11 @@ export interface InboxInput extends ViewInput {
   feed: ReadonlyMap<string, AgentFeedEntry> | null;
   /** Every online host's agent feed has had its first full load. */
   ready: boolean;
+  /**
+   * Workspaces with a request answered from here. Their request rows the feed dropped keep their
+   * place from `previous` while the workspace shows needs input, instead of Asked in chat.
+   */
+  answered: ReadonlySet<string>;
 }
 
 export interface InboxResult {
@@ -343,6 +348,16 @@ export function inboxSections(input: InboxInput, previous: InboxResult | null = 
         requests.push({ node, wait, agent: agent.key, index });
       });
     }
+    const listed = new Set(requests.map((request) => request.node.key));
+    for (const node of previous ? sectionRows(previous.sections, "requests") : []) {
+      const workspace = workspaceByKey.get(node.workspaceKey);
+      if (listed.has(node.key) || !input.answered.has(node.workspaceKey)) continue;
+      if (workspace?.indicator !== "needs_input") continue;
+      const search = previous?.searchText.get(node.key);
+      if (search !== undefined) searchText.set(node.key, search);
+      // Ahead of the agent's remaining requests: it was answered first.
+      requests.push({ node, wait: node.detail?.since ?? null, agent: node.queue?.opensAgent ?? "", index: -1 });
+    }
     requests.sort(
       (left, right) =>
         oldest(left.wait, right.wait) ||
@@ -406,6 +421,10 @@ export function inboxSections(input: InboxInput, previous: InboxResult | null = 
   }
   const working = visible.filter((agent) => agent.status === "running").length;
   return { sections, loading, degraded, searchText, working };
+}
+
+function sectionRows(sections: readonly SectionNode[], id: InboxSectionId): readonly WorkspaceNode[] {
+  return sections.find((section) => section.key === inboxSectionKey(id))?.children ?? [];
 }
 
 const STOPPED: readonly string[] = ["failed", "chat", "needs"].map((id) =>

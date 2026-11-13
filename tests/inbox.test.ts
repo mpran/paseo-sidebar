@@ -3,6 +3,7 @@ import type { AgentFeedEntry, PermissionRequest } from "../shared/agent-feed";
 import type { AgentDetail } from "../shared/entities";
 import {
   type InboxInput,
+  type InboxResult,
   answerTarget,
   inboxEmpty,
   inboxFooter,
@@ -61,6 +62,7 @@ function build(
     gits?: Record<string, GitInfo>;
     health?: FeedHealth;
     parents?: ReturnType<typeof coordinatorAgent>[];
+    answered?: string[];
   } = {},
 ): InboxInput {
   const base = input(workspaces, options.parents ?? []);
@@ -75,6 +77,7 @@ function build(
         ? null
         : new Map(Object.entries(options.feed ?? {}).map(([id, value]) => [key(id), value])),
     ready: options.ready ?? true,
+    answered: new Set((options.answered ?? []).map(key)),
   };
 }
 
@@ -414,6 +417,77 @@ describe("Inbox sections", () => {
     const first = inboxSections(value);
     const second = inboxSections({ ...value }, first);
     expect(second.sections[0]).toBe(first.sections[0]);
+  });
+});
+
+describe("Inbox rows answered from here", () => {
+  const workspaces = (indicator: "needs_input" | "running") => [
+    ws("w", "brain", { indicator, statusEnteredAt: NOW - 2 * HOUR }),
+    ws("v", "brain", { indicator: "needs_input", statusEnteredAt: NOW - HOUR }),
+  ];
+  const agents = [detail("a", "w"), detail("b", "v")];
+  const before = (answered: string[] = []) =>
+    inboxSections(
+      build(workspaces("needs_input"), {
+        agents,
+        feed: { a: entry("w", [req("r1", { title: "r1" })]), b: entry("v", [req("s1", { title: "s1" })]) },
+        answered,
+      }),
+    );
+  const after = (
+    indicator: "needs_input" | "running",
+    answered: string[],
+    previous: InboxResult | null = before(answered),
+  ) =>
+    inboxSections(
+      build(workspaces(indicator), {
+        agents,
+        feed: { a: entry("w", []), b: entry("v", [req("s1", { title: "s1" })]) },
+        answered,
+      }),
+      previous,
+    );
+
+  it("keeps the answered row in its place, not in Asked in chat, until the workspace leaves needs input", () => {
+    const first = before(["w"]);
+    const held = after("needs_input", ["w"], first);
+    expect(titles(find(held.sections, "requests"))).toEqual(["Bash: r1", "Bash: s1"]);
+    expect(find(held.sections, "requests")?.children[0]).toBe(find(first.sections, "requests")?.children[0]);
+    expect(find(held.sections, "chat")).toBeUndefined();
+    expect(held.searchText.get(`${inboxSectionKey("requests")}/${key("a")}/r1`)).toBe("Bash r1");
+  });
+
+  it("shows the workspace in Asked in chat once the hold is released", () => {
+    const released = after("needs_input", [], before(["w"]));
+    expect(titles(find(released.sections, "requests"))).toEqual(["Bash: s1"]);
+    expect(titles(find(released.sections, "chat"))).toEqual(["w"]);
+  });
+
+  it("drops the row once the workspace leaves needs input", () => {
+    const moved = after("running", ["w"]);
+    expect(titles(find(moved.sections, "requests"))).toEqual(["Bash: s1"]);
+    expect(find(moved.sections, "chat")).toBeUndefined();
+  });
+
+  it("holds only rows of answered workspaces, and only ones Inbox showed", () => {
+    const first = before(["v"]);
+    const result = after("needs_input", ["v"], first);
+    expect(titles(find(result.sections, "chat"))).toEqual(["w"]);
+    const fresh = after("needs_input", ["w"], null);
+    expect(titles(find(fresh.sections, "chat"))).toEqual(["w"]);
+  });
+
+  it("drops a held row whose workspace is no longer listed", () => {
+    const first = before(["w"]);
+    const result = inboxSections(
+      build([ws("v", "brain", { indicator: "needs_input" })], {
+        agents,
+        feed: { b: entry("v", [req("s1", { title: "s1" })]) },
+        answered: ["w"],
+      }),
+      first,
+    );
+    expect(titles(find(result.sections, "requests"))).toEqual(["Bash: s1"]);
   });
 });
 

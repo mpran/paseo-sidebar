@@ -62,6 +62,7 @@ import {
   NO_ANSWERS,
   armReveal,
   dropReveal,
+  heldWorkspaces,
   leaveInbox,
   nextCheck,
   press,
@@ -439,6 +440,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     answersRef.current = next;
     setAnswersState(next);
   }, []);
+  const answered = useMemo(() => heldWorkspaces(answers), [answers]);
   const lastInbox = useRef<InboxResult | null>(null);
   const inbox = useMemo(() => {
     const result = inboxOn
@@ -451,6 +453,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             agents: agentDetails.agents,
             feed: agentFeed.error ? null : agentFeed.agents,
             ready: agentFeed.ready,
+            answered,
           },
           lastInbox.current,
         )
@@ -467,6 +470,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     agentFeed.error,
     agentFeed.agents,
     agentFeed.ready,
+    answered,
   ]);
   const sections =
     focus?.sections ??
