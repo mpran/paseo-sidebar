@@ -237,7 +237,11 @@ interface Context {
   liveCoordinators: ReadonlySet<string>;
 }
 
-function liveCoordinators(workspaces: readonly WorkspaceInfo[], coordinators: ReadonlyMap<string, string>) {
+/** Workspaces with a worker below them, at any depth, whose indicator isn't done. */
+export function liveCoordinators(
+  workspaces: readonly WorkspaceInfo[],
+  coordinators: ReadonlyMap<string, string>,
+): Set<string> {
   const live = new Set<string>();
   for (const worker of workspaces) {
     if (worker.indicator === "done") continue;

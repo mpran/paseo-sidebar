@@ -98,7 +98,8 @@ export interface WorkspaceDetail {
   inline: string | null;
   /** Epoch ms the right-aligned relative time counts from. */
   since: number | null;
-  sinceKind: "status" | "activity";
+  /** What the time measures: time in the status, since last activity, or a run's age. */
+  sinceKind: "status" | "activity" | "age";
   /** The coordinator's title for a worker listed flat (↳), else null. */
   workerOf: string | null;
   /** The section already says Pinned. */

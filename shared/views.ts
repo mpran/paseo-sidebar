@@ -96,6 +96,8 @@ export interface SectionNode {
   tooltip?: string;
   /** A header button shown while the section is expanded, e.g. Archive all. */
   action?: QueueAction;
+  /** A Runs done fold: a muted "N done" row among workers, not a section header. */
+  fold?: true;
 }
 
 /** The text after the last "/" of a project's display name, or the whole name. */
@@ -897,19 +899,12 @@ export function countsSummary(counts: StatusCounts): string {
 // ------------------------------------------------------------------ rows and search
 
 /**
- * Section headers at depth 0 and their workspaces below. `isOpen` decides headers and
- * coordinators; a coordinator's workers sit one level deeper with a guide line. A row equal to
- * one in `previous` (same node, same place) is that same object.
+ * Pushes rows onto `rows`, each as the row in `previous` with its key when every field is the
+ * same, so its Row doesn't re-render.
  */
-export function flattenSections(
-  sections: readonly SectionNode[],
-  isOpen: (key: string) => boolean,
-  previous: readonly TreeRow[] = [],
-): TreeRow[] {
+export function rowPusher(rows: TreeRow[], previous: readonly TreeRow[]): (row: TreeRow) => void {
   const before = new Map(previous.map((row) => [row.key, row]));
-  const rows: TreeRow[] = [];
-  /** The previous row for the key when every field is the same, so its Row doesn't re-render. */
-  const push = (row: TreeRow) => {
+  return (row) => {
     const old = before.get(row.key);
     const same =
       old !== undefined &&
@@ -926,6 +921,20 @@ export function flattenSections(
       old.guides.every((guide, index) => guide === row.guides[index]);
     rows.push(same ? old : row);
   };
+}
+
+/**
+ * Section headers at depth 0 and their workspaces below. `isOpen` decides headers and
+ * coordinators; a coordinator's workers sit one level deeper with a guide line. A row equal to
+ * one in `previous` (same node, same place) is that same object.
+ */
+export function flattenSections(
+  sections: readonly SectionNode[],
+  isOpen: (key: string) => boolean,
+  previous: readonly TreeRow[] = [],
+): TreeRow[] {
+  const rows: TreeRow[] = [];
+  const push = rowPusher(rows, previous);
   const visit = (node: WorkspaceNode, depth: number, parentKey: string, guides: number[]) => {
     const expandable = node.workers.length > 0;
     const expanded = expandable && isOpen(node.key);
@@ -980,6 +989,7 @@ export interface SectionSearch {
  * the mode's extra text (`extraText`, by row key or workspace ref key) or one of its agents'
  * titles.
  * Headers stay above their remaining rows; a coordinator stays to reach a matching worker.
+ * With `wholeRuns`, a section row that matches itself (a Runs coordinator) keeps all its workers.
  */
 export function searchSections(
   sections: readonly SectionNode[],
@@ -988,6 +998,7 @@ export function searchSections(
   index: TreeIndex,
   prText: ReadonlyMap<string, string> = new Map(),
   extraText: ReadonlyMap<string, string> = new Map(),
+  options: { wholeRuns?: boolean } = {},
 ): SectionSearch {
   const matches = new Set<string>();
   const agentLines = new Map<string, readonly string[]>();
@@ -996,7 +1007,7 @@ export function searchSections(
   const expanded = new Set<string>();
   let firstWorkspace: string | null = null;
 
-  const visit = (node: WorkspaceNode): WorkspaceNode | null => {
+  const visit = (node: WorkspaceNode, top = false): WorkspaceNode | null => {
     const fields = [
       node.title,
       node.branch,
@@ -1016,12 +1027,16 @@ export function searchSections(
       firstWorkspace ??= node.workspaceKey;
     }
     const workers = node.workers.flatMap((worker) => visit(worker) ?? []);
+    if (self && top && options.wholeRuns) {
+      if (node.workers.length > 0) expanded.add(node.key);
+      return node;
+    }
     if (workers.length > 0) expanded.add(node.key);
     return self || workers.length > 0 ? { ...node, workers } : null;
   };
 
   const filtered = sections.flatMap((section) => {
-    const children = section.children.flatMap((node) => visit(node) ?? []);
+    const children = section.children.flatMap((node) => visit(node, true) ?? []);
     if (children.length === 0) return [];
     expanded.add(section.key);
     return [{ ...section, children, count: countRows(children) }];

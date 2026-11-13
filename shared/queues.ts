@@ -64,6 +64,8 @@ export type QueueAction =
     }
   /** Opens the agent: plans, open questions, Reply… and Open to answer. Never sends. */
   | { id: "openAgent"; label: string; icon: string | null; kind: ActionKind; agentKey: string }
+  /** Archive run: archives the finished run's members, then the run; the plan is made at press. */
+  | { id: "archiveRun"; label: string; icon: string | null; kind: ActionKind; rootKey: string }
   | {
       id: "archiveAll";
       label: string;
@@ -104,6 +106,10 @@ export interface QueueRow {
   opensAgent?: string;
   /** Keeps its lines in Compact: a request row's text is its content. */
   fixed?: true;
+  /** A progress bar under line 2: one segment per status, width by count. */
+  bar?: { segments: readonly { indicator: Indicator; count: number }[]; label: string };
+  /** The title in medium weight, e.g. a run's header. */
+  strong?: true;
 }
 
 /**
@@ -116,6 +122,8 @@ export interface QueueHold {
   mode: QueueMode;
   section: string;
   activity: number | null;
+  /** The status it sorted by when held, where a mode sorts by status (Runs). */
+  indicator?: Indicator;
 }
 
 /**
