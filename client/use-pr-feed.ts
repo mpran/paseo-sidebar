@@ -90,6 +90,14 @@ export function useFeedLoaded(store: PrFeedStore, enabled: boolean): boolean {
   );
 }
 
+/**
+ * The workspace feed's connection is up, whether or not its bar was dismissed; true while
+ * `enabled` is false. A failing host also reads as not loaded.
+ */
+export function useFeedConnected(store: PrFeedStore, enabled: boolean): boolean {
+  return useSyncExternalStore(store.subscribe, () => !enabled || store.status().error !== "connection");
+}
+
 /** Which hosts' feeds have loaded, for memos that read `store.loaded`; "" while `enabled` is false. */
 export function useLoadedSignature(store: PrFeedStore, enabled: boolean): string {
   const hostIds = useHosts().map((host) => host.serverId);

@@ -151,12 +151,13 @@ describe("modeMenu", () => {
       " Inbox",
       " Ship",
       " Runs",
+      " Catch up",
       " Cleanup",
     ]);
   });
 
   it("offers Inbox with its icon and hint", () => {
-    expect(modeMenu("inbox").at(-4)).toEqual({
+    expect(modeMenu("inbox").at(-5)).toEqual({
       type: "choice",
       label: "Inbox",
       hint: "Requests waiting on you, answer in place",
@@ -164,7 +165,7 @@ describe("modeMenu", () => {
       checked: true,
       set: { mode: "inbox" },
     });
-    expect(modeMenu("folders").at(-4)).toMatchObject({ icon: "Inbox", checked: false });
+    expect(modeMenu("folders").at(-5)).toMatchObject({ icon: "Inbox", checked: false });
     expect(modeLabel("inbox")).toEqual({ label: "Inbox", icon: "Inbox" });
   });
 
@@ -180,8 +181,8 @@ describe("modeMenu", () => {
     expect(modeLabel("cleanup")).toEqual({ label: "Cleanup", icon: "Archive" });
   });
 
-  it("offers Runs between Ship and Cleanup with its icon and hint", () => {
-    expect(modeMenu("runs").at(-2)).toEqual({
+  it("offers Runs between Ship and Catch up with its icon and hint", () => {
+    expect(modeMenu("runs").at(-3)).toEqual({
       type: "choice",
       label: "Runs",
       hint: "Coordinator runs: progress and the worker holding each up",
@@ -189,12 +190,12 @@ describe("modeMenu", () => {
       checked: true,
       set: { mode: "runs" },
     });
-    expect(modeMenu("folders").at(-3)).toMatchObject({ label: "Ship" });
+    expect(modeMenu("folders").at(-4)).toMatchObject({ label: "Ship" });
     expect(modeLabel("runs")).toEqual({ label: "Runs", icon: "Workflow" });
   });
 
   it("offers Ship with its icon and hint, and checks it when current", () => {
-    expect(modeMenu("ship").at(-3)).toEqual({
+    expect(modeMenu("ship").at(-4)).toEqual({
       type: "choice",
       label: "Ship",
       hint: "PRs by what stands between them and merge",
@@ -202,13 +203,21 @@ describe("modeMenu", () => {
       checked: true,
       set: { mode: "ship" },
     });
-    expect(modeMenu("folders").at(-3)).toMatchObject({ icon: "GitMerge", checked: false });
+    expect(modeMenu("folders").at(-4)).toMatchObject({ icon: "GitMerge", checked: false });
     expect(modeLabel("ship")).toEqual({ label: "Ship", icon: "GitMerge" });
   });
 
-  it("leaves out queues this build hasn't built", () => {
-    const labels = summary(modeMenu("folders"));
-    expect(labels).not.toContain(" Catch up");
+  it("offers Catch up between Runs and Cleanup with its icon and hint", () => {
+    expect(modeMenu("catchup").at(-2)).toEqual({
+      type: "choice",
+      label: "Catch up",
+      hint: "What changed since you last cleared it",
+      icon: "Check",
+      checked: true,
+      set: { mode: "catchup" },
+    });
+    expect(modeMenu("folders").at(-2)).toMatchObject({ icon: "History", checked: false });
+    expect(modeLabel("catchup")).toEqual({ label: "Catch up", icon: "History" });
   });
 
   it("swaps the current mode's icon for a check and sets the mode", () => {

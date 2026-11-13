@@ -1,5 +1,5 @@
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
-import { getPaseoClient, openExternalUrl, usePaseo } from "@getpaseo/plugin/client";
+import { getPaseoClient, openExternalUrl, useHosts, usePaseo } from "@getpaseo/plugin/client";
 import { Icon, Loading, ScrollView, TextInput, copyText } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -11,6 +11,18 @@ import {
   View,
 } from "react-native";
 import { type AgentFeedStore, createAgentFeedStore, inboxBar } from "../shared/agent-feed";
+import {
+  type CatchUpInput,
+  type CatchUpResult,
+  captureCatchUpHold,
+  catchUpEmpty,
+  catchUpFooter,
+  catchUpSections,
+  catchUpStrip,
+  firstRunDue,
+  markAllSeen,
+  markSeen,
+} from "../shared/catchup";
 import {
   CLEANUP_FOOTER,
   type ArchivePress,
@@ -187,6 +199,7 @@ import {
   PrFeedContext,
   useFeedBar,
   useFeedBarFor,
+  useFeedConnected,
   useFeedData,
   useFeedLoaded,
   useLoadedSignature,
@@ -194,7 +207,7 @@ import {
   usePrSearchText,
 } from "./use-pr-feed";
 import { useTerminalData } from "./use-terminals";
-import { useViewState } from "./use-view-state";
+import { useCatchupBaseline, useViewState } from "./use-view-state";
 import {
   type ContextMenuPoint,
   type DropVerdict,
@@ -273,6 +286,11 @@ function message(error: unknown): string {
 /** What a request row's buttons show: the pressed one spins until its call resolves. */
 function answeringOf(answer: Answer | undefined): { index: number; done: boolean } | null {
   return answer ? { index: answer.index, done: answer.doneAt !== null } : null;
+}
+
+/** Catch up's Gone rows: not pressable, no menu. */
+function inert(row: NodeRow): boolean {
+  return row.kind === "workspace" && row.node.queue?.gone === true;
 }
 
 function quoted(name: string): string {
@@ -357,10 +375,13 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const sortsByFeed = mode === "ship" || mode === "cleanup" || mode === "runs" || bulkRuns > 0;
   // Inbox reads PRs for its Finished badges and agents for its requests.
   const inboxOn = mode === "inbox";
-  const feed = useFeedData(prStore, sortsByFeed || inboxOn);
-  const feedLoaded = useFeedLoaded(prStore, sortsByFeed);
-  // Archive run reads `loaded` per host, which the inputs below don't change with.
-  const loadedHosts = useLoadedSignature(prStore, mode === "runs");
+  // Catch up compares PRs, and needs each host's feed loaded before Gone or its first run.
+  const catchupOn = mode === "catchup";
+  const feed = useFeedData(prStore, sortsByFeed || inboxOn || catchupOn);
+  const feedLoaded = useFeedLoaded(prStore, sortsByFeed || catchupOn);
+  // Archive run and Catch up read `loaded` per host, which the inputs below don't change with.
+  const loadedHosts = useLoadedSignature(prStore, mode === "runs" || catchupOn);
+  const feedConnected = useFeedConnected(prStore, catchupOn);
   const agentDetails = useAgentDetails(sortsByFeed || inboxOn);
   const agentFeed = useAgentFeedData(agentStore, inboxOn);
   const queueFields = useQueueFields(sortsByFeed);
@@ -398,6 +419,29 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [prStore],
   );
 
+  const catchup = useCatchupBaseline();
+  const hosts = useHosts();
+  const hostsRef = useRef(hosts);
+  hostsRef.current = hosts;
+  const hostStates = hosts.map((host) => `${host.serverId}:${host.status}`).join("\n");
+  const catchUpInput = useMemo<CatchUpInput>(
+    () => ({
+      ...viewInput,
+      prs: feed.prs,
+      gits: feed.gits,
+      health: feed.health,
+      loaded: prStore.loaded,
+      feedLists: (workspaceKey) => feedLists(prStore, workspaceKey),
+      connected: feedConnected,
+    }),
+    // `feed.gits` is also rebuilt whenever a host's feed changes, which is when `feedLists` can.
+    [viewInput, feed.prs, feed.gits, feed.health, prStore, feedConnected, loadedHosts],
+  );
+  const catchUpInputRef = useRef(catchUpInput);
+  catchUpInputRef.current = catchUpInput;
+  /** The baseline the first run wrote this session: the empty list says tracking starts now. */
+  const [firstRunAt, setFirstRunAt] = useState<string | null>(null);
+
   // ---------------------------------------------------------------- held row
 
   const [composer, setComposer] = useState<ComposerState | null>(null);
@@ -422,6 +466,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     if (!workspace) return null;
     if (mode === "ship") return captureShipHold(workspace, shipInput);
     if (mode === "runs") return captureRunsHold(workspace, shipInput);
+    if (mode === "catchup") return captureCatchUpHold(workspace, catchup.read(), catchUpInput);
     return mode === "cleanup" ? captureCleanupHold(workspace, cleanupInput) : null;
   };
   if (held.activeKey !== activeKey) {
@@ -471,6 +516,66 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     lastRuns.current = result;
     return result;
   }, [mode, shipInput, queueHold, composer?.hold, loadedHosts]);
+  const lastCatchUp = useRef<CatchUpResult | null>(null);
+  const catchUpResult = useMemo(() => {
+    const result = catchupOn
+      ? catchUpSections(catchup.baseline, catchUpInput, [queueHold], lastCatchUp.current)
+      : null;
+    lastCatchUp.current = result;
+    return result;
+  }, [catchupOn, catchup.baseline, catchUpInput, queueHold]);
+  const catchUpRef = useRef(catchUpResult);
+  catchUpRef.current = catchUpResult;
+
+  // The first time Catch up shows without a baseline, once every online host's feed has loaded,
+  // it writes one as Mark all seen does.
+  useEffect(() => {
+    if (
+      !catchupOn ||
+      !firstRunDue({
+        docReady: catchup.ready,
+        hasBaseline: catchup.read() !== undefined,
+        hosts: hostsRef.current,
+        loaded: prStore.loaded,
+      })
+    )
+      return;
+    const next = markAllSeen(
+      undefined,
+      { ...catchUpInputRef.current, hosts: hostsRef.current.map((host) => host.serverId) },
+      Date.now(),
+    );
+    catchup.write(next);
+    setFirstRunAt(next.at);
+  }, [catchupOn, catchup.ready, catchup.baseline, catchup.read, catchup.write, hostStates, loadedHosts, prStore]);
+
+  /** Mark all seen: the baseline moves to now, on the feed as it is now. */
+  const markAllSeenNow = () => {
+    const next = markAllSeen(
+      catchup.read(),
+      {
+        ...catchUpInputRef.current,
+        prs: prStore.prs(),
+        health: prStore.health(),
+        hosts: hostsRef.current.map((host) => host.serverId),
+      },
+      Date.now(),
+    );
+    catchup.write(next);
+    setFirstRunAt(null);
+    show({ message: "Baseline moved to now" });
+  };
+
+  /** Seen: records the row's current change signature, so it stays faded until that changes. */
+  const markRowSeen = (workspaceKey: string) => {
+    const baseline = catchup.read();
+    const signatures = catchUpRef.current?.signatures;
+    const signature = signatures?.get(workspaceKey);
+    if (!baseline || !signatures || signature === undefined || signature === "[]") return;
+    if (baseline.seen?.[workspaceKey] === signature) return;
+    catchup.write(markSeen(baseline, workspaceKey, signature, new Set(signatures.keys())));
+  };
+
   /**
    * Request rows answered from here and Ship's Answer reveal. The ref changes synchronously, so
    * two presses before a commit can't both call; the state re-renders.
@@ -521,6 +626,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     cleanup?.sections ??
     inbox?.sections ??
     runs?.sections ??
+    catchUpResult?.sections ??
     NO_SECTIONS;
   const counts = useMemo(
     () =>
@@ -554,8 +660,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             ? cleanup?.searchText
             : mode === "inbox"
               ? inbox?.searchText
-              : undefined,
-    [mode, searching, feed.prs, cleanup?.searchText, inbox?.searchText],
+              : mode === "catchup"
+                ? catchUpResult?.searchText
+                : undefined,
+    [mode, searching, feed.prs, cleanup?.searchText, inbox?.searchText, catchUpResult?.searchText],
   );
   const runsDone = runs?.done;
   const sectionSearch = useMemo(() => {
@@ -1088,6 +1196,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   const openMenuForKeyboard = useCallback(
     (row: NodeRow) => {
+      if (inert(row)) return;
       keyboardMenuAt.current = Date.now();
       setPicker(null);
       if (touch) {
@@ -1561,10 +1670,14 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   // ---------------------------------------------------------------- row environment
 
-  /** Opens a workspace, holding its rows as they are now, before opening reads it. */
+  /**
+   * Opens a workspace, holding its rows as they are now, before opening reads it. In Catch up,
+   * opening a row marks it seen.
+   */
   const openWorkspace = (workspaceKey: string) => {
     const ref = entities.workspaceRefs.get(workspaceKey);
     if (!ref) return;
+    if (mode === "catchup") markRowSeen(workspaceKey);
     const info = workspaceByKey.get(workspaceKey);
     if (workspaceKey !== activeKey && info)
       setHeld((current) => ({
@@ -1629,6 +1742,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const handlers = {
     press(row: NodeRow) {
       setFocusedKey(row.key);
+      if (inert(row)) return;
       if (row.kind !== "workspace") setRowExpanded(row.key, !row.expanded);
       else if (row.node.queue?.opensAgent) openAgent(row.node.queue.opensAgent, row.node.workspaceKey);
       else openWorkspace(row.node.workspaceKey);
@@ -1647,6 +1761,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           return;
         case "review":
           openWorkspace(workspace.workspaceKey);
+          return;
+        case "seen":
+          markRowSeen(workspace.workspaceKey);
           return;
         case "answer":
           answerInInbox(workspace.workspaceKey);
@@ -1729,10 +1846,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       setRowExpanded(row.key, !row.expanded);
     },
     longPress(row: NodeRow) {
+      if (inert(row)) return;
       setMenu({ key: row.key, anchor: null, keyboard: false });
     },
     openMenuAtPoint(row: NodeRow, point: ContextMenuPoint) {
-      if (compact) return;
+      if (compact || inert(row)) return;
       if (point.keyboard) {
         if (Date.now() - keyboardMenuAt.current < 400) return;
         openMenuForKeyboard(row);
@@ -1749,6 +1867,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       );
     },
     openMenuFromButton(row: NodeRow, button: View | null) {
+      if (inert(row)) return;
       const last = dismissed.current;
       // The press that closed this row's menu shouldn't reopen it.
       if (last && last.key === row.key && Date.now() - last.at < 300) return;
@@ -2107,7 +2226,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   for (const row of treeRows) renderRow(row);
   // Until every online host's feed has loaded once, an empty Ship or Cleanup would be a false
   // empty state.
-  if (((ship && !ship.unavailable) || (cleanup && !cleanup.unavailable)) && !feedLoaded)
+  // Catch up also waits for its baseline: the first run writes one once the feeds have loaded.
+  const catchUpLoading = catchUpResult !== null && (!feedLoaded || catchup.baseline === undefined);
+  if ((((ship && !ship.unavailable) || (cleanup && !cleanup.unavailable)) && !feedLoaded) || catchUpLoading)
     renderedRows.push(<EmptyRow key="loading" depth={0} label="Loading…" theme={theme} />);
   else if (ship && rows.length === 0) {
     const empty = shipEmpty({ unavailable: ship.unavailable, searching });
@@ -2120,6 +2241,15 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   } else if (runs && rows.length === 0) {
     const empty = runsEmpty(searching);
     renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
+  } else if (catchUpResult && catchup.baseline && rows.length === 0) {
+    const empty = catchUpEmpty({
+      searching,
+      tracking: catchup.baseline.at === firstRunAt,
+      at: Date.parse(catchup.baseline.at),
+      now,
+      working: catchUpResult.working,
+    });
+    renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
   } else if (inbox && rows.length === 0 && !inbox.loading) {
     const empty = inboxEmpty({ searching, working: inbox.working });
     renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
@@ -2129,6 +2259,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     renderedRows.push(<EmptyRow key="none-open" depth={0} label="No open workspaces" theme={theme} />);
   if (cleanup) renderedRows.push(<QueueFooter key="footer" text={CLEANUP_FOOTER} theme={theme} />);
   if (runs) renderedRows.push(<QueueFooter key="footer" text={runsFooter(runs.outside)} theme={theme} />);
+  if (catchUpResult && catchUpResult.listed > 0 && !catchUpLoading)
+    renderedRows.push(
+      <QueueFooter key="footer" text={catchUpFooter(catchUpResult.unchanged)} theme={theme} />,
+    );
   const inboxNote = inbox && !inbox.loading ? inboxFooter(sectionSearch.sections, inbox.working) : null;
   if (inboxNote) renderedRows.push(<QueueFooter key="footer" text={inboxNote} theme={theme} />);
   // Counts follow the search; Ship, Cleanup and Inbox show none while their data is missing.
@@ -2142,6 +2276,15 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           : runs
             ? runsStrip(sectionSearch.sections)
             : "";
+  const catchUpStripInfo =
+    catchUpResult && catchup.baseline && !catchUpLoading
+      ? catchUpStrip(
+          sectionSearch.sections,
+          catchUpResult.listed,
+          Date.parse(catchup.baseline.at),
+          now,
+        )
+      : null;
 
   const menuRow = menu ? rowByKey.get(menu.key) : undefined;
   const menuPr = usePrFrom(prStore, menuRow?.kind === "workspace" ? menuRow.node.workspaceKey : null);
@@ -2561,7 +2704,16 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         ) : null}
       </View>
       {groupBar}
-      <Strip text={stripText} theme={theme} />
+      <Strip
+        text={catchUpStripInfo?.text ?? stripText}
+        theme={theme}
+        touch={touch}
+        action={
+          catchUpStripInfo?.button
+            ? { label: "Mark all seen", icon: "CheckCheck", onPress: markAllSeenNow }
+            : null
+        }
+      />
       {banner}
       {settings.status === "loading" || !viewReady ? (
         <Loading />
@@ -2598,7 +2750,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                           ? "Workspaces to clean up"
                           : mode === "runs"
                             ? "Coordinator runs"
-                            : "Folders and projects"
+                            : mode === "catchup"
+                              ? "Changes since you last looked"
+                              : "Folders and projects"
                   }
                 >
                   {renderedRows}

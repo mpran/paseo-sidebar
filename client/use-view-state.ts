@@ -1,5 +1,6 @@
 import { useSettings } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type Baseline, catchupSettings } from "../shared/catchup";
 import {
   type Layout,
   type ViewPrefs,
@@ -156,4 +157,68 @@ export function useViewState(layout: Layout, prune: (state: ViewState) => ViewSt
     setPrefs,
     ready: settings.status !== "loading",
   };
+}
+
+/**
+ * The device `catchup` document: Catch up's baseline, replaced whole by Mark all seen, a row's
+ * Seen and the first run. Writes save with the same 300 ms debounce and retries as `view`. Until
+ * this session writes, the stored baseline decides; after that, the session's. If the document
+ * can't be read or saved, the baseline stays in memory for the session.
+ */
+export function useCatchupBaseline() {
+  const settings = useSettings(catchupSettings);
+  const latest = useRef(settings);
+  latest.current = settings;
+  const revision = settings.status === "ready" ? settings.revision : null;
+  const stored = useMemo<Baseline | undefined>(
+    () => (settings.status === "ready" ? settings.values.baseline : undefined),
+    [settings.status, revision],
+  );
+  const [local, setLocal] = useState<{ baseline: Baseline } | null>(null);
+  const baseline = local ? local.baseline : stored;
+  /** The baseline as last written, ahead of the render that shows it. */
+  const current = useRef(baseline);
+  current.current = local ? local.baseline : stored;
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pending = useRef<Baseline | null>(null);
+  const saving = useRef<Promise<void>>(Promise.resolve());
+
+  const flush = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (pending.current === null) return;
+    saving.current = saving.current.then(async () => {
+      const next = pending.current;
+      if (next === null) return;
+      for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt += 1) {
+        if (attempt > 0) await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        const state = latest.current;
+        if (state.status !== "ready" && state.status !== "invalid") return;
+        const saved = await state.save({ baseline: next }, state.revision).catch(() => false);
+        if (saved) {
+          if (pending.current === next) pending.current = null;
+          return;
+        }
+      }
+    });
+  }, []);
+
+  useEffect(() => flush, [flush]);
+  useEffect(() => {
+    if (settings.status === "ready" || settings.status === "invalid") flush();
+  }, [settings.status, flush]);
+
+  const write = useCallback(
+    (next: Baseline) => {
+      current.current = next;
+      setLocal({ baseline: next });
+      pending.current = next;
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(flush, SAVE_DELAY_MS);
+    },
+    [flush],
+  );
+  const read = useCallback(() => current.current, []);
+
+  return { baseline, read, write, ready: settings.status !== "loading" };
 }

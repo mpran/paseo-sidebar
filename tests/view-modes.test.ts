@@ -20,17 +20,17 @@ describe("view modes", () => {
       expect(viewSettings.schema.parse({ mode })).toStrictEqual({ mode });
   });
 
-  it("opens Inbox, Ship, Runs and Cleanup when saved", () => {
+  it("opens every queue when saved", () => {
+    expect(viewPrefs({ mode: "catchup" }).mode).toBe("catchup");
     expect(viewPrefs({ mode: "inbox" }).mode).toBe("inbox");
     expect(viewPrefs({ mode: "ship" }).mode).toBe("ship");
     expect(viewPrefs({ mode: "runs" }).mode).toBe("runs");
     expect(viewPrefs({ mode: "cleanup" }).mode).toBe("cleanup");
   });
 
-  it("opens Folders for a mode this build doesn't know or hasn't built", () => {
+  it("opens Folders for a mode this build doesn't know", () => {
     expect(viewSettings.schema.parse({ mode: "kanban" })).toStrictEqual({});
     expect(viewPrefs(viewSettings.schema.parse({ mode: "kanban" })).mode).toBe("folders");
-    expect(viewPrefs({ mode: "catchup" }).mode).toBe("folders");
   });
 });
 
