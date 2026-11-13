@@ -16,8 +16,10 @@ import {
   prNumberMatches,
   prSearchText,
   prTooltip,
+  removeFromHost,
   retryDelay,
   snapshotHost,
+  updateWorkspaceId,
   upsertHost,
 } from "../shared/pr";
 
@@ -314,6 +316,24 @@ describe("host feed", () => {
     expect(host.malformed.has(K("w2"))).toBe(true);
     host = applyUpdate(host, "mac", { kind: "remove", id: "w2" });
     expect(host.malformed.size).toBe(0);
+  });
+
+  it("trims workspace ids the way the app normalizes them", () => {
+    let host = snapshotHost("mac", [withPr({}, " w1 "), withPr({ state: 3 }, "w2\n")]);
+    expect([...host.prs.keys()]).toEqual([K("w1")]);
+    expect([...host.malformed]).toEqual([K("w2")]);
+    host = applyUpdate(host, "mac", { kind: "remove", id: "  w1" });
+    expect(host.prs.size).toBe(0);
+    host = removeFromHost(host, "mac", "w2 ");
+    expect(host.malformed.size).toBe(0);
+    expect(updateWorkspaceId({ kind: "remove", id: " w1 " })).toBe("w1");
+    expect(updateWorkspaceId({ kind: "upsert", workspace: withPr({}, "\tw2") })).toBe("w2");
+  });
+
+  it("keeps a blank id as it is, as the app does", () => {
+    const host = snapshotHost("mac", [withPr({}, "  ")]);
+    expect([...host.prs.keys()]).toEqual([K("  ")]);
+    expect(updateWorkspaceId({ kind: "remove", id: "  " })).toBe("  ");
   });
 
   it("ignores updates it doesn't know", () => {

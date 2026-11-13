@@ -155,12 +155,18 @@ export interface HostPrs {
 
 export const EMPTY_HOST: HostPrs = { prs: new Map(), malformed: new Set() };
 
+/** Paseo's normalizeWorkspaceOpaqueId as the app applies it: trimmed, unless that leaves nothing. */
+function workspaceId(id: string): string {
+  return id.trim() || id;
+}
+
 /**
  * The workspace ref key, `JSON.stringify([hostId, id])`, the same key the sidebar refs carry,
  * and the parse. A descriptor without an id is malformed under one shared key per host.
  */
 function entry(serverId: string, descriptor: unknown): { key: string; result: PrParse } {
-  const id = isRecord(descriptor) && typeof descriptor.id === "string" ? descriptor.id : null;
+  const id =
+    isRecord(descriptor) && typeof descriptor.id === "string" ? workspaceId(descriptor.id) : null;
   return {
     key: JSON.stringify([serverId, id]),
     result: id === null ? { kind: "malformed", reason: "workspace has no id" } : parsePr(descriptor),
@@ -210,7 +216,7 @@ export function upsertHost(host: HostPrs, serverId: string, descriptor: unknown)
 }
 
 export function removeFromHost(host: HostPrs, serverId: string, id: string): HostPrs {
-  const key = JSON.stringify([serverId, id]);
+  const key = JSON.stringify([serverId, workspaceId(id)]);
   if (!host.prs.has(key) && !host.malformed.has(key)) return host;
   const prs = new Map(host.prs);
   const malformed = new Set(host.malformed);
@@ -222,9 +228,9 @@ export function removeFromHost(host: HostPrs, serverId: string, id: string): Hos
 /** The workspace id a `workspace_update` payload is about, or null. */
 export function updateWorkspaceId(update: unknown): string | null {
   if (!isRecord(update)) return null;
-  if (update.kind === "remove") return typeof update.id === "string" ? update.id : null;
+  if (update.kind === "remove") return typeof update.id === "string" ? workspaceId(update.id) : null;
   if (update.kind === "upsert" && isRecord(update.workspace))
-    return typeof update.workspace.id === "string" ? update.workspace.id : null;
+    return typeof update.workspace.id === "string" ? workspaceId(update.workspace.id) : null;
   return null;
 }
 
