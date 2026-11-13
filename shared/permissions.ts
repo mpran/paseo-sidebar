@@ -61,12 +61,16 @@ export function parseQuestions(input: unknown): Question[] | null {
 const DENIED = "Denied by user";
 const OPEN_AGENT: PermissionAnswer = { kind: "openAgent" };
 
-/** The one question the sidebar answers in place: single-select with 1 to 4 options. */
+/**
+ * The one question the sidebar answers in place: single-select with 1 to 4 options and a header
+ * to key the answer by. Claude rejects answers keyed by a blank header.
+ */
 function singleChoice(request: PermissionRequest): Question | null {
   const questions = parseQuestions(request.input);
   if (questions === null || questions.length !== 1) return null;
   const only = questions[0]!;
   if (only.multiSelect || only.options.length < 1 || only.options.length > 4) return null;
+  if (only.header.trim() === "") return null;
   return only;
 }
 

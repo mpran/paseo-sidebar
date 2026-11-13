@@ -145,6 +145,13 @@ describe("permission buttons", () => {
       expect(summary(req({ kind: "question", input }))).toEqual(reply);
   });
 
+  it("offers only Reply… for a question whose header is blank after trimming", () => {
+    for (const header of ["", "   ", "\t\n"])
+      expect(summary(req({ kind: "question", input: { questions: [question(2, { header })] } }))).toEqual([
+        ["Reply…", "primary", { kind: "openAgent" }],
+      ]);
+  });
+
   it("offers Open for an unknown kind", () => {
     expect(summary(req({ kind: "unknown", actions: [{ id: "a", label: "A", behavior: "allow", variant: null }] }))).toEqual([
       ["Open", "primary", { kind: "openAgent" }],
