@@ -8,6 +8,7 @@ import {
   type FeedSubscription,
   createFeedController,
 } from "../shared/feed";
+import { agentCodec, createAgentFeedStore } from "../shared/agent-feed";
 import { createPrFeedStore } from "../shared/pr";
 import { workspaceCodec } from "../shared/pr-feed";
 
@@ -71,7 +72,38 @@ const workspaceCase: Case = {
     ),
 };
 
-const CASES: Case[] = [workspaceCase];
+/** An agent whose last error carries the number. */
+const agentWith = (id: string, n: number) => ({
+  id,
+  workspaceId: "w1",
+  lastError: String(n),
+  pendingPermissions: [],
+});
+
+const agentCase: Case = {
+  name: "agent",
+  codec: agentCodec as FeedCodec<unknown>,
+  updateType: "agent_update",
+  createStore() {
+    const store = createAgentFeedStore();
+    return {
+      ...store,
+      setHost: store.setHost as FeedStoreWriter<unknown>["setHost"],
+      error: () => store.status().error,
+    };
+  },
+  entry: (id, n) => ({ agent: agentWith(id, n), project: null }),
+  upsert: (id, n) => ({ kind: "upsert", agent: agentWith(id, n) }),
+  remove: (id) => ({ kind: "remove", agentId: id }),
+  read: (store) =>
+    sorted(
+      [...(store as ReturnType<typeof createAgentFeedStore>).host("mac").agents].map(
+        ([key, agent]) => [JSON.parse(key)[1] as string, Number(agent.lastError)],
+      ),
+    ),
+};
+
+const CASES: Case[] = [workspaceCase, agentCase];
 
 interface Deferred<T> {
   promise: Promise<T>;
