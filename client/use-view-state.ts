@@ -1,5 +1,5 @@
 import { useSettings } from "@getpaseo/plugin/client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type Baseline, catchupSettings } from "../shared/catchup";
 import {
   type Layout,
@@ -166,7 +166,7 @@ export function useViewState(layout: Layout, prune: (state: ViewState) => ViewSt
  * document is saved over: an invalid or unreadable one is left as it is. If a save fails, the
  * baseline stays in memory for the session.
  */
-export function useCatchupBaseline() {
+function useCatchupBaseline() {
   const settings = useSettings(catchupSettings);
   const latest = useRef(settings);
   latest.current = settings;
@@ -224,3 +224,33 @@ export function useCatchupBaseline() {
   const error = settings.status === "invalid" || settings.status === "error" ? settings.error : null;
   return { baseline, read, write, status: settings.status, error };
 }
+
+export type CatchupDoc = ReturnType<typeof useCatchupBaseline>;
+
+/** The `catchup` document before `CatchupDocument` reports it, or after it unmounts. */
+export const NO_CATCHUP: CatchupDoc = {
+  baseline: undefined,
+  read: () => undefined,
+  write: () => {},
+  status: "loading",
+  error: null,
+};
+
+/**
+ * Holds the `catchup` document while mounted and reports it through `onChange`. Mounted only while
+ * Catch up shows, so other modes don't read or parse the baseline; unmounting saves a pending
+ * write. `onChange` must be stable: the component renders only when the document changes.
+ */
+export const CatchupDocument = memo(function CatchupDocument({
+  onChange,
+}: {
+  onChange(doc: CatchupDoc): void;
+}): null {
+  const { baseline, read, write, status, error } = useCatchupBaseline();
+  useLayoutEffect(
+    () => onChange({ baseline, read, write, status, error }),
+    [onChange, baseline, read, write, status, error],
+  );
+  useLayoutEffect(() => () => onChange(NO_CATCHUP), [onChange]);
+  return null;
+});

@@ -208,7 +208,7 @@ import {
   usePrSearchText,
 } from "./use-pr-feed";
 import { useTerminalData } from "./use-terminals";
-import { useCatchupBaseline, useViewState } from "./use-view-state";
+import { CatchupDocument, NO_CATCHUP, useViewState } from "./use-view-state";
 import {
   type ContextMenuPoint,
   type DropVerdict,
@@ -420,7 +420,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [prStore],
   );
 
-  const catchup = useCatchupBaseline();
+  // Reported by CatchupDocument, which is mounted only while Catch up shows.
+  const [catchup, setCatchup] = useState(NO_CATCHUP);
   const hosts = useHosts();
   const hostsRef = useRef(hosts);
   hostsRef.current = hosts;
@@ -551,16 +552,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     setFirstRunAt(next.at);
   }, [catchupOn, catchup.status, catchup.baseline, catchup.read, catchup.write, hostStates, loadedHosts, prStore]);
 
-  /** Mark all seen: the baseline moves to now, on the feed as it is now. */
+  /** Mark all seen: the baseline moves to now, on the input the list was drawn from. */
   const markAllSeenNow = () => {
     const next = markAllSeen(
       catchup.read(),
-      {
-        ...catchUpInputRef.current,
-        prs: prStore.prs(),
-        health: prStore.health(),
-        hosts: hostsRef.current.map((host) => host.serverId),
-      },
+      { ...catchUpInputRef.current, hosts: hostsRef.current.map((host) => host.serverId) },
       Date.now(),
     );
     catchup.write(next);
@@ -2624,6 +2620,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       <PrFeedBoundary store={prStore}>
         <PrFeed store={prStore} />
       </PrFeedBoundary>
+      {catchupOn ? <CatchupDocument onChange={setCatchup} /> : null}
       {terminals.feeds}
       {inboxOn ? (
         <AgentFeedBoundary store={agentStore}>
