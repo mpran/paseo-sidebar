@@ -165,7 +165,7 @@ export function ActionButton({
       ) : icon ? (
         <Icon name={icon} size={11} color={text} />
       ) : null}
-      <Text selectable={false} style={{ color: text, fontSize: touch ? 13 : 11, lineHeight: 14 }}>
+      <Text selectable={false} style={{ color: text, fontSize: 11, lineHeight: 14 }}>
         {label}
       </Text>
     </Pressable>
