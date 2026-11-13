@@ -1,0 +1,104 @@
+import type { AgentDetail } from "./entities";
+import type { PrInfo } from "./pr";
+import type { Indicator } from "./status";
+
+// Prompts the queues offer. None is sent on press: each opens the composer with this text.
+
+export const OPEN_PR_PROMPT = "Commit your work, push the branch and open a pull request.";
+export const RETRY_PROMPT = "Continue from where you stopped.";
+export const STATUS_PROMPT = "Status report: what is done, what is blocked, what is next?";
+
+const NAMES_SHOWN = 5;
+
+/** "a, b, c, d, e and 2 more": de-duplicated, at most five names. */
+export function checkNames(names: readonly string[]): string {
+  const unique = [...new Set(names)];
+  const shown = unique.slice(0, NAMES_SHOWN).join(", ");
+  const more = unique.length - NAMES_SHOWN;
+  return more > 0 ? `${shown} and ${more} more` : shown;
+}
+
+/** What blocks a PR from merging, as the Fix prompt asks the agent to resolve it. */
+export function fixParts(pr: PrInfo): string[] {
+  const parts: string[] = [];
+  if (pr.ci?.state === "failed")
+    parts.push(
+      pr.failing.length > 0
+        ? `CI is failing on ${checkNames(pr.failing)}; fix the failures`
+        : "CI is failing; fix the failures",
+    );
+  if (pr.mergeable === "CONFLICTING")
+    parts.push(`rebase on ${pr.baseRef ?? "the base branch"} and resolve the conflicts`);
+  if (pr.review === "changes_requested") parts.push("address the requested review changes");
+  return parts;
+}
+
+export function fixPrompt(pr: PrInfo): string {
+  return `PR #${pr.number}: ${fixParts(pr).join("; ")}. Push when green.`;
+}
+
+export type PromptPurpose = "retry" | "prompt";
+
+function latestFirst(left: number | null, right: number | null): number {
+  return (right ?? -Infinity) - (left ?? -Infinity);
+}
+
+/**
+ * The agent a workspace's prompt goes to: a visible, open agent of the workspace. Retry prefers
+ * the one that stopped with an error; then one that wants attention; then any. Ties go to the
+ * latest activity, then the latest created, then the key.
+ */
+export function primaryAgent(
+  agents: readonly AgentDetail[],
+  workspaceKey: string,
+  purpose: PromptPurpose,
+): AgentDetail | null {
+  const candidates = agents
+    .filter(
+      (agent) =>
+        agent.workspaceKey === workspaceKey && !agent.background && agent.status !== "closed",
+    )
+    .sort(
+      (left, right) =>
+        latestFirst(left.lastActivityAt, right.lastActivityAt) ||
+        latestFirst(left.createdAt, right.createdAt) ||
+        (left.key < right.key ? -1 : left.key > right.key ? 1 : 0),
+    );
+  const rules: ((agent: AgentDetail) => boolean)[] = [
+    ...(purpose === "retry"
+      ? [
+          (agent: AgentDetail) => agent.attentionReason === "error",
+          (agent: AgentDetail) => agent.status === "error",
+        ]
+      : []),
+    (agent) => agent.requiresAttention,
+    () => true,
+  ];
+  for (const rule of rules) {
+    const found = candidates.find(rule);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * The workspace waits on an answer, so it offers Answer instead of a prompt: a send would clear
+ * the agent's pending permissions.
+ */
+export function needsAnswer(indicator: Indicator, agent: AgentDetail | null): boolean {
+  if (indicator === "needs_input") return true;
+  return agent !== null && agent.requiresAttention && agent.attentionReason === "permission";
+}
+
+function named(title: string | null): string | null {
+  return title !== null && title.trim() !== "" ? title : null;
+}
+
+export function composerTitle(agentTitle: string | null, workspaceName: string): string {
+  const title = named(agentTitle);
+  return title === null ? `To the agent in ${workspaceName}` : `To “${title}” in ${workspaceName}`;
+}
+
+export function sentMessage(agentTitle: string | null, workspaceName: string): string {
+  return `Sent to ${named(agentTitle) ?? workspaceName}`;
+}
