@@ -152,6 +152,56 @@ describe("host feed controller", () => {
     expect(h.store.status().error).toBeNull();
   });
 
+  it("marks the host loaded after the last page of its first snapshot, not before", async () => {
+    const h = harness();
+    expect(h.store.loaded("mac")).toBe(false);
+    h.feed.start();
+    const sub = await h.connect();
+    sub.snapshot(page([withPr("w1", 1)], "c2"));
+    expect(h.store.loaded("mac")).toBe(false);
+    h.lists[0]?.result.resolve(page([withPr("w2", 2)]));
+    await flush();
+    expect(h.store.loaded("mac")).toBe(true);
+    expect(h.store.loaded("pi")).toBe(false);
+  });
+
+  it("marks a single-page snapshot loaded and keeps it through updates", async () => {
+    const h = harness();
+    h.feed.start();
+    const sub = await h.connect();
+    sub.snapshot(page([withPr("w1", 1)]));
+    expect(h.store.loaded("mac")).toBe(true);
+    sub.update({ kind: "upsert", workspace: withPr("w1", 2) });
+    expect(h.store.loaded("mac")).toBe(true);
+  });
+
+  it("isn't loaded while the host fails, until a full load after the new subscribe", async () => {
+    const h = harness();
+    h.feed.start();
+    let sub = await h.connect();
+    sub.snapshot(page([withPr("w1", 1)]));
+    sub.observer?.error(new Error("socket closed"));
+    await flush();
+    expect(h.store.loaded("mac")).toBe(false);
+    await h.tick();
+    sub = await h.connect();
+    expect(h.store.loaded("mac")).toBe(false);
+    sub.snapshot(page([withPr("w1", 1)], "c2"));
+    expect(h.store.loaded("mac")).toBe(false);
+    h.lists.at(-1)?.result.resolve(page([]));
+    await flush();
+    expect(h.store.loaded("mac")).toBe(true);
+  });
+
+  it("forgets that a host loaded when it goes offline", async () => {
+    const h = harness();
+    h.feed.start();
+    const sub = await h.connect();
+    sub.snapshot(page([withPr("w1", 1)]));
+    h.feed.dispose();
+    expect(h.store.loaded("mac")).toBe(false);
+  });
+
   it("drops a workspace removed before its page loads", async () => {
     const h = harness();
     h.feed.start();

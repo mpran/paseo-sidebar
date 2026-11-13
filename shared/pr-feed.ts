@@ -37,7 +37,7 @@ export interface FeedSubscription {
 
 export interface HostFeedDeps {
   serverId: string;
-  store: Pick<PrFeedStore, "host" | "setHost" | "setFailing" | "dropHost">;
+  store: Pick<PrFeedStore, "host" | "setHost" | "setFailing" | "setLoaded" | "dropHost">;
   /** Lists the first page with a subscription to the list. */
   subscribe(query: FeedQuery): Promise<FeedSubscription>;
   /** Lists one further page. */
@@ -147,6 +147,7 @@ export function createHostFeedController(deps: HostFeedDeps): HostFeedController
     store.setHost(serverId, pruneHost(store.host(serverId), seen));
     attempt = 0;
     store.setFailing(serverId, false);
+    store.setLoaded(serverId, true);
   };
 
   async function loadPages(first: string, current: number): Promise<void> {
@@ -190,6 +191,7 @@ export function createHostFeedController(deps: HostFeedDeps): HostFeedController
 
   async function start(): Promise<void> {
     if (disposed) return;
+    store.setLoaded(serverId, false);
     try {
       const opened = await deps.subscribe(query());
       if (disposed) {

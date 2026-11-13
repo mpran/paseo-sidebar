@@ -496,6 +496,12 @@ export interface PrFeedStore {
    * failure. A connection error hides for every mode.
    */
   dismiss(order?: readonly WorkspaceFeedError[]): void;
+  /**
+   * The host's feed has had a full load (every page) since its last subscribe; false while it
+   * fails or is offline.
+   */
+  loaded(serverId: string): boolean;
+  setLoaded(serverId: string, loaded: boolean): void;
   host(serverId: string): HostPrs;
   setHost(serverId: string, host: HostPrs): void;
   setFailing(serverId: string, failing: boolean): void;
@@ -531,6 +537,7 @@ type Family = "pr" | "git";
 export function createPrFeedStore(): PrFeedStore {
   const hosts = new Map<string, HostPrs>();
   const failing = new Set<string>();
+  const loadedHosts = new Set<string>();
   const listeners = new Set<() => void>();
   let crashed = false;
   let merged = new Map<string, PrInfo>();
@@ -653,6 +660,13 @@ export function createPrFeedStore(): PrFeedStore {
       for (const family of hide) dismissed[family] = status[family].episode;
       notify(true);
     },
+    loaded: (serverId) => loadedHosts.has(serverId) && !failing.has(serverId),
+    setLoaded(serverId, value) {
+      if (loadedHosts.has(serverId) === value) return;
+      if (value) loadedHosts.add(serverId);
+      else loadedHosts.delete(serverId);
+      notify(false);
+    },
     host: (serverId) => hosts.get(serverId) ?? EMPTY_HOST,
     setHost(serverId, host) {
       if (hosts.get(serverId) === host) return;
@@ -668,6 +682,7 @@ export function createPrFeedStore(): PrFeedStore {
     dropHost(serverId) {
       const had = hosts.delete(serverId);
       failing.delete(serverId);
+      loadedHosts.delete(serverId);
       changed(had, false);
     },
     crash() {
