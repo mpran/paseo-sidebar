@@ -1,5 +1,5 @@
 import { type BulkTarget, liveCoordinators } from "./cleanup";
-import type { AgentDetail } from "./entities";
+import type { AgentDetail, QueueFields } from "./entities";
 import { type ArchiveData, type ArchiveRisk, archiveRisk, feedReady } from "./git";
 import type { FeedHealth, PrInfo } from "./pr";
 import { ciGlyph, ciTooltip } from "./pr";
@@ -214,6 +214,8 @@ export interface RunsInput extends ViewInput, ArchiveData {
   health: FeedHealth;
   /** Agent snapshots: the coordinator agent and each worker's prompt target. */
   agents: readonly AgentDetail[];
+  /** Kind by workspace ref key: Archive run keeps all but worktrees. */
+  fields: ReadonlyMap<string, QueueFields>;
 }
 
 export interface RunsResult {
@@ -664,11 +666,16 @@ export interface RunArchivePlan {
   targets: BulkTarget[];
   keptWork: string[];
   keptPinned: string[];
+  keptMain: string[];
 }
 
-/** Pinned, or holding work: unpushed, unknown, or merged with its remote branch gone. */
-function keptFor(input: RunsInput, workspace: WorkspaceInfo): "pinned" | "work" | null {
+/**
+ * Pinned; a main checkout (any kind but a worktree, unknown included, as Cleanup never lists
+ * them); or holding work: unpushed, unknown, or merged with its remote branch gone.
+ */
+function keptFor(input: RunsInput, workspace: WorkspaceInfo): "pinned" | "main" | "work" | null {
   if (workspace.pinnedAt !== null) return "pinned";
+  if (input.fields.get(workspace.key)?.kind !== "worktree") return "main";
   const risk = archiveRisk(input.prs.get(workspace.key) ?? null, input.gits.get(workspace.key) ?? null);
   return risk.reasons.length > 0 || risk.branchDeleted ? "work" : null;
 }
@@ -686,9 +693,11 @@ export function runArchivePlan(run: Run, input: RunsInput): RunArchivePlan | nul
   const archive = new Set<string>();
   const keptWork: string[] = [];
   const keptPinned: string[] = [];
+  const keptMain: string[] = [];
   for (const workspace of ordered) {
     const kept = keptFor(input, workspace);
     if (kept === "pinned") keptPinned.push(titleOf(workspace));
+    else if (kept === "main") keptMain.push(titleOf(workspace));
     else if (kept === "work") keptWork.push(titleOf(workspace));
     else archive.add(workspace.key);
   }
@@ -708,6 +717,7 @@ export function runArchivePlan(run: Run, input: RunsInput): RunArchivePlan | nul
       .map((workspace) => ({ key: workspace.key, name: titleOf(workspace) })),
     keptWork,
     keptPinned,
+    keptMain,
   };
 }
 

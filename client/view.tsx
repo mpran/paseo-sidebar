@@ -975,8 +975,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   };
 
   /**
-   * Archive run: the plan is made on current data when the dialog opens, members that are pinned
-   * or hold work kept back. On confirm each target is re-checked when its turn comes, workers
+   * Archive run: the plan is made on current data when the dialog opens, members that are pinned,
+   * main checkouts or hold work kept back. On confirm each target is re-checked when its turn comes, workers
    * below their coordinators first and the run last.
    */
   const confirmArchiveRun = (rowKey: string, rootKey: string) => {

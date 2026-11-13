@@ -24,7 +24,8 @@ import {
   runsSections,
   runsStrip,
 } from "../shared/runs";
-import type { TreeRow, WorkspaceInfo } from "../shared/tree";
+import type { QueueFields } from "../shared/entities";
+import type { TreeRow, WorkspaceInfo, WorkspaceKind } from "../shared/tree";
 import { type SectionNode, type ViewInput, searchSections } from "../shared/views";
 import { HOUR, MIDNIGHT, agent, input, key, ws, workerOf } from "./fixtures";
 
@@ -73,6 +74,7 @@ function runsInput(
     health?: FeedHealth;
     agents?: AgentDetail[];
     loaded?: (hostId: string) => boolean;
+    kinds?: Record<string, WorkspaceKind>;
   } = {},
 ): RunsInput {
   const base = input(workspaces, treeAgents);
@@ -86,6 +88,12 @@ function runsInput(
     gits,
     health: options.health ?? healthy,
     agents: options.agents ?? [],
+    fields: new Map(
+      workspaces.map((workspace): [string, QueueFields] => [
+        workspace.key,
+        { kind: options.kinds?.[JSON.parse(workspace.key)[1]] ?? "worktree", diffStat: null },
+      ]),
+    ),
     loaded: options.loaded ?? (() => true),
   };
 }
@@ -455,7 +463,7 @@ describe("Archive run", () => {
     const plan = planFor(runsInput(finished(), coordinatorAgents))!;
     expect(plan.names).toEqual(["Rates run", "Worker 1", "Worker 2", "Sub 1"]);
     expect(plan.targets.map((target) => target.key)).toEqual([key("w1"), key("s1"), key("w2"), key("r")]);
-    expect(plan).toMatchObject({ rootKey: key("r"), root: "Rates run", rootArchived: true, keptWork: [], keptPinned: [] });
+    expect(plan).toMatchObject({ rootKey: key("r"), root: "Rates run", rootArchived: true, keptWork: [], keptPinned: [], keptMain: [] });
   });
 
   it("keeps pinned members and members that hold work or whose git status is unknown", () => {
@@ -476,6 +484,16 @@ describe("Archive run", () => {
       }),
     )!;
     expect(plan.keptWork).toEqual(["Worker 1"]);
+  });
+
+  it("keeps main checkouts, and refuses them at confirm", () => {
+    const data = runsInput(finished(), coordinatorAgents, { kinds: { w1: "local_checkout", s1: "checkout" } });
+    const plan = planFor(data)!;
+    expect(plan.names).toEqual(["Rates run", "Worker 2"]);
+    expect(plan.keptMain).toEqual(["Worker 1", "Sub 1"]);
+    expect(plan.targets.map((target) => target.key)).toEqual([key("w2"), key("r")]);
+    expect(runArchiveStillOk(key("w1"), key("r"), data)).toBe(false);
+    expect(runArchiveStillOk(key("w2"), key("r"), data)).toBe(true);
   });
 
   it("keeps the run itself on the same terms", () => {

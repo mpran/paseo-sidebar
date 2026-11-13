@@ -84,6 +84,7 @@ export function archiveRunConfirmation(input: {
   names: readonly string[];
   keptWork: readonly string[];
   keptPinned: readonly string[];
+  keptMain: readonly string[];
 }): Confirmation {
   const workers = input.names.length - (input.rootArchived ? 1 : 0);
   const title = !input.rootArchived
@@ -94,6 +95,8 @@ export function archiveRunConfirmation(input: {
   const kept: string[] = [];
   if (input.keptWork.length > 0) kept.push(`Kept, holds work: ${input.keptWork.join(", ")}.`);
   if (input.keptPinned.length > 0) kept.push(`Kept, pinned: ${input.keptPinned.join(", ")}.`);
+  if (input.keptMain.length > 0) kept.push(`Kept, main checkout: ${input.keptMain.join(", ")}.`);
+  if (kept.length > 0) kept.push("Kept workers leave the run.");
   return {
     title,
     message:

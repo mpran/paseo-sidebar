@@ -125,6 +125,7 @@ describe("archiveRunConfirmation", () => {
       names: ["Rates run", "Worker A", "Worker B"],
       keptWork: [],
       keptPinned: [],
+      keptMain: [],
       ...fields,
     });
 
@@ -138,11 +139,13 @@ describe("archiveRunConfirmation", () => {
     expect(plan({ names: ["Rates run", "Worker A"] }).title).toBe("Archive “Rates run” and its 1 worker?");
   });
 
-  it("names what it keeps back, holds work then pinned", () => {
-    expect(plan({ keptWork: ["Worker C", "Worker D"] }).note).toBe("Kept, holds work: Worker C, Worker D.");
-    expect(plan({ keptPinned: ["Worker E"] }).note).toBe("Kept, pinned: Worker E.");
-    expect(plan({ keptWork: ["Worker C"], keptPinned: ["Worker E"] }).note).toBe(
-      "Kept, holds work: Worker C. Kept, pinned: Worker E.",
+  it("names what it keeps back, holds work then pinned then main checkouts, and that they leave the run", () => {
+    const leave = "Kept workers leave the run.";
+    expect(plan({ keptWork: ["Worker C", "Worker D"] }).note).toBe(`Kept, holds work: Worker C, Worker D. ${leave}`);
+    expect(plan({ keptPinned: ["Worker E"] }).note).toBe(`Kept, pinned: Worker E. ${leave}`);
+    expect(plan({ keptMain: ["Worker F"] }).note).toBe(`Kept, main checkout: Worker F. ${leave}`);
+    expect(plan({ keptWork: ["Worker C"], keptPinned: ["Worker E"], keptMain: ["Worker F"] }).note).toBe(
+      `Kept, holds work: Worker C. Kept, pinned: Worker E. Kept, main checkout: Worker F. ${leave}`,
     );
     expect(plan().note).toBeUndefined();
   });
@@ -153,7 +156,7 @@ describe("archiveRunConfirmation", () => {
     ).toMatchObject({
       title: "Archive 2 workers of “Rates run”?",
       list: ["Worker A", "Worker B"],
-      note: "Kept, pinned: Rates run.",
+      note: "Kept, pinned: Rates run. Kept workers leave the run.",
     });
   });
 
