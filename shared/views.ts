@@ -499,8 +499,47 @@ const RECENCY_GROUPS: readonly { id: RecencyId; label: string; icon: string }[] 
   { id: "older", label: "Older", icon: "Archive" },
 ];
 
-/** Headers collapsed until the user opens them. */
+/** Headers collapsed until the user opens them: the initial `collapsed` list. */
 export const DEFAULT_COLLAPSED: readonly string[] = ["section:open:recency:older"];
+
+/**
+ * Queue headers collapsed by default. They're tracked in `opened` rather than `collapsed`, so
+ * they start collapsed on documents that already store `collapsed`.
+ */
+const STARTS_COLLAPSED = new Set(["section:ship:flight", "section:ship:landed"]);
+
+export const HEADER_KEYS_MAX = 300;
+
+export function startsCollapsed(key: string): boolean {
+  return STARTS_COLLAPSED.has(key);
+}
+
+/** Collapsed when default-collapsed and not opened, or default-open and closed. */
+export function headerCollapsed(
+  key: string,
+  collapsed: ReadonlySet<string>,
+  opened: ReadonlySet<string>,
+): boolean {
+  return startsCollapsed(key) ? !opened.has(key) : collapsed.has(key);
+}
+
+function withKey(list: readonly string[], key: string, present: boolean): string[] {
+  const rest = list.filter((item) => item !== key);
+  if (!present) return rest;
+  rest.push(key);
+  return rest.slice(-HEADER_KEYS_MAX);
+}
+
+/** The two header lists after the user collapses or opens `key`; each keeps the newest 300. */
+export function setHeaderCollapsed(
+  lists: { collapsed: readonly string[]; opened: readonly string[] },
+  key: string,
+  collapsed: boolean,
+): { collapsed: string[]; opened: string[] } {
+  if (startsCollapsed(key))
+    return { collapsed: [...lists.collapsed], opened: withKey(lists.opened, key, !collapsed) };
+  return { collapsed: withKey(lists.collapsed, key, collapsed), opened: [...lists.opened] };
+}
 
 function recencyOf(workspace: WorkspaceInfo, midnight: number): RecencyId {
   if (isToday(workspace, midnight)) return "today";

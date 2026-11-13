@@ -72,13 +72,31 @@ export const layoutSettings = defineSettings({
 
 export const layoutRpc = settingsRpc(layoutSettings.id);
 
-export const VIEW_MODES = ["folders", "focus", "open"] as const;
+export const VIEW_MODES = [
+  "folders",
+  "focus",
+  "open",
+  "inbox",
+  "ship",
+  "runs",
+  "catchup",
+  "cleanup",
+] as const;
+export const QUEUE_MODES = ["inbox", "ship", "runs", "catchup", "cleanup"] as const;
 export const GROUP_BYS = ["folder", "project", "status", "recency"] as const;
 export const SHOWN_ABOVE = ["keep", "dim", "hide"] as const;
 export const FOLDER_STATUSES = ["dot", "counts"] as const;
 export const DENSITIES = ["comfortable", "compact"] as const;
 
 export type ViewMode = (typeof VIEW_MODES)[number];
+export type QueueMode = (typeof QUEUE_MODES)[number];
+
+/** The modes this build renders; a saved mode outside them opens Folders. */
+export const BUILT_MODES: readonly ViewMode[] = ["folders", "focus", "open", "ship"];
+
+export function isQueueMode(mode: ViewMode): mode is QueueMode {
+  return (QUEUE_MODES as readonly string[]).includes(mode);
+}
 export type GroupBy = (typeof GROUP_BYS)[number];
 export type ShownAbove = (typeof SHOWN_ABOVE)[number];
 export type FolderStatus = (typeof FOLDER_STATUSES)[number];
@@ -93,6 +111,7 @@ function choice<const T extends readonly [string, ...string[]]>(values: T) {
  * Every field is optional, so documents saved before a field existed still parse.
  * `expanded`: row keys folder:<id>, project:<refKey>, workspace:<refKey>; unset until the first
  * save. `collapsed`: section and group header keys; unset until the first header toggle.
+ * `opened`: default-collapsed headers the user opened.
  */
 const viewShape = z.object({
   expanded: z.array(z.string()).optional(),
@@ -102,6 +121,7 @@ const viewShape = z.object({
   folderStatus: choice(FOLDER_STATUSES),
   density: choice(DENSITIES),
   collapsed: z.array(z.string()).optional().catch(undefined),
+  opened: z.array(z.string()).optional().catch(undefined),
 });
 
 /** `.catch(undefined)` leaves the key with an undefined value, which `z.json()` rejects. */
@@ -129,7 +149,7 @@ export interface ViewPrefs {
 
 export function viewPrefs(state: ViewState): ViewPrefs {
   return {
-    mode: state.mode ?? "folders",
+    mode: state.mode && BUILT_MODES.includes(state.mode) ? state.mode : "folders",
     groupBy: state.groupBy ?? "folder",
     shownAbove: state.shownAbove ?? "keep",
     folderStatus: state.folderStatus ?? "dot",
