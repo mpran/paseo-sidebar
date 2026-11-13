@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Modal } from "@getpaseo/plugin/client/ui";
 import { type Ref, useEffect, useRef } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import type { Confirmation } from "../shared/confirm";
 import { focusNode } from "./web";
 
@@ -49,6 +49,23 @@ export function ConfirmDialog({
         <Text style={{ color: theme.colors.foreground, fontSize: 13, lineHeight: 18 }}>
           {confirmation.message}
         </Text>
+        {confirmation.list && confirmation.list.length > 0 ? (
+          <ScrollView
+            accessibilityRole="list"
+            style={{ maxHeight: 120 }}
+            contentContainerStyle={{ gap: 2 }}
+          >
+            {confirmation.list.map((name, index) => (
+              <Text
+                key={`${index}:${name}`}
+                numberOfLines={1}
+                style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 }}
+              >
+                {name}
+              </Text>
+            ))}
+          </ScrollView>
+        ) : null}
         <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
           <DialogButton
             ref={cancelButton}

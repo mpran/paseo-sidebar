@@ -240,3 +240,12 @@ export function QueueEmpty({
     </View>
   );
 }
+
+/** A muted note under a queue's list, e.g. what Cleanup leaves out. */
+export function QueueFooter({ text, theme }: { text: string; theme: PluginTheme }) {
+  return (
+    <View style={{ paddingTop: 10, paddingBottom: 4, paddingHorizontal: 12 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 15 }}>{text}</Text>
+    </View>
+  );
+}

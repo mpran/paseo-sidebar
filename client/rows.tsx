@@ -591,7 +591,8 @@ export const Row = memo(function Row({
   const dense = workspace !== null && env.dense;
   // Compact queue rows drop lines 2 and 3; their text becomes the tooltip.
   const queueTooltip = dense && queue && !touch ? queue.tooltip : null;
-  useEffect(() => setTooltip(outer.current, queueTooltip), [queueTooltip]);
+  const rowTooltip = queueTooltip ?? (section?.tooltip && !touch ? section.tooltip : null);
+  useEffect(() => setTooltip(outer.current, rowTooltip), [rowTooltip]);
   const twoLines = workspace !== null && !dense;
   const muted = theme.colors.foregroundMuted;
   const fade = workspace?.dim ? 0.45 : 1;
@@ -671,6 +672,20 @@ export const Row = memo(function Row({
         }}
       />
     ) : null;
+  const headerAction = section?.action && row.expanded ? section.action : null;
+  const headerButton = headerAction ? (
+    <View style={{ marginLeft: "auto", paddingLeft: 6, flexShrink: 0 }}>
+      <ActionButton
+        label={headerAction.label}
+        icon={headerAction.icon}
+        kind={headerAction.kind}
+        theme={theme}
+        touch={touch}
+        busy={busy}
+        onPress={() => env.action(row, headerAction)}
+      />
+    </View>
+  ) : null;
   /** A queue row's line parts; Compact keeps only the glyphs. */
   const queueParts = (parts: readonly LinePart[], compactLine: boolean) =>
     parts.map((part, index) => {
@@ -769,6 +784,7 @@ export const Row = memo(function Row({
         </Text>
       ) : null}
       {queueEnd}
+      {headerButton}
     </View>
   );
 
@@ -817,6 +833,11 @@ export const Row = memo(function Row({
           >
             {queue.line3.text}
           </Text>
+        ) : null}
+        {queue.line3Parts ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}>
+            {queueParts(queue.line3Parts, false)}
+          </View>
         ) : null}
         {touch && actionButton ? (
           <View
