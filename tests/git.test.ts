@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type GitInfo, parseGit, sameGit, unpushed } from "../shared/git";
+import { type GitInfo, archiveRisk, parseGit, sameGit, unpushed } from "../shared/git";
 
 const descriptor = (fields: Record<string, unknown> = {}) => ({
   id: "w1",
@@ -142,5 +142,41 @@ describe("unpushed", () => {
     expect(unpushed(null)).toEqual({ reasons: [], unknown: true });
     expect(unpushed({ runtime: null, scripts: [] })).toEqual({ reasons: [], unknown: true });
     expect(unpushed(runtime(null, 0))).toEqual({ reasons: [], unknown: true });
+  });
+});
+
+describe("archiveRisk", () => {
+  const runtime = (dirty: boolean | null, ahead: number | null, aheadOfBase: number | null = null): GitInfo => ({
+    runtime: { dirty, ahead, aheadOfBase },
+    scripts: [],
+  });
+
+  it("is nothing for a clean, pushed tree, merged or not", () => {
+    expect(archiveRisk(false, runtime(false, 0))).toEqual({ reasons: [], branchDeleted: false });
+    expect(archiveRisk(true, runtime(false, 0, 3))).toEqual({ reasons: [], branchDeleted: false });
+  });
+
+  it("names unpushed work, then git status unknown", () => {
+    expect(archiveRisk(false, runtime(true, 2)).reasons).toEqual(["uncommitted changes", "2 commits not pushed"]);
+    expect(archiveRisk(false, runtime(false, null, 2)).reasons).toEqual(["2 commits not pushed"]);
+    expect(archiveRisk(false, runtime(true, null, null)).reasons).toEqual(["uncommitted changes", "git status unknown"]);
+    expect(archiveRisk(false, runtime(null, 0)).reasons).toEqual(["git status unknown"]);
+    expect(archiveRisk(false, null).reasons).toEqual(["git status unknown"]);
+    expect(archiveRisk(true, { runtime: null, scripts: [] }).reasons).toEqual(["git status unknown"]);
+  });
+
+  it("marks a merged PR whose upstream is gone as branch deleted, ignoring commits ahead of the base", () => {
+    // A squash merge leaves the branch ahead of the base.
+    expect(archiveRisk(true, runtime(false, null, 4))).toEqual({ reasons: [], branchDeleted: true });
+    expect(archiveRisk(true, runtime(false, null, null))).toEqual({ reasons: [], branchDeleted: true });
+  });
+
+  it("still counts a dirty tree on a merged PR with the upstream gone, and an unknown one", () => {
+    expect(archiveRisk(true, runtime(true, null, 4))).toEqual({ reasons: ["uncommitted changes"], branchDeleted: false });
+    expect(archiveRisk(true, runtime(null, null, 4))).toEqual({ reasons: ["git status unknown"], branchDeleted: false });
+  });
+
+  it("counts commits ahead of the base when the PR isn't merged", () => {
+    expect(archiveRisk(false, runtime(false, null, 4))).toEqual({ reasons: ["4 commits not pushed"], branchDeleted: false });
   });
 });

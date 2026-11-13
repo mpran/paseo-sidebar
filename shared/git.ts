@@ -123,3 +123,37 @@ export function unpushed(git: GitInfo | null): Unpushed {
     reasons.push(`${ahead} commit${ahead === 1 ? "" : "s"} not pushed`);
   return { reasons, unknown: runtime.dirty === null || ahead === null };
 }
+
+export const UNKNOWN_REASON = "git status unknown";
+
+export interface ArchiveRisk {
+  /** What archiving would lose, unknown status last; empty when nothing. */
+  reasons: string[];
+  /**
+   * A merged PR with a clean tree and its upstream gone. The descriptor has no head SHA, so no
+   * commit made after the merge can be ruled out.
+   */
+  branchDeleted: boolean;
+}
+
+/**
+ * What archiving a workspace risks. With a merged PR and no upstream, commits ahead of the base
+ * say nothing (a squash merge leaves them), so only the tree counts and the row is branch
+ * deleted when it's clean. Unknown status is a reason, never "nothing".
+ */
+export function archiveRisk(merged: boolean, git: GitInfo | null): ArchiveRisk {
+  const runtime = git?.runtime ?? null;
+  if (runtime === null) return { reasons: [UNKNOWN_REASON], branchDeleted: false };
+  if (merged && runtime.ahead === null) {
+    if (runtime.dirty === false) return { reasons: [], branchDeleted: true };
+    return {
+      reasons: [runtime.dirty === true ? "uncommitted changes" : UNKNOWN_REASON],
+      branchDeleted: false,
+    };
+  }
+  const work = unpushed(git);
+  return {
+    reasons: work.unknown ? [...work.reasons, UNKNOWN_REASON] : work.reasons,
+    branchDeleted: false,
+  };
+}
