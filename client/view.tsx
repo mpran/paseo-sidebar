@@ -111,6 +111,7 @@ import type { KillTarget, QueueAction, QueueHold } from "../shared/queues";
 import {
   type RunsResult,
   captureRunsHold,
+  findRun,
   flattenRuns,
   runArchivePlan,
   runArchiveStillOk,
@@ -980,7 +981,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
    */
   const confirmArchiveRun = (rowKey: string, rootKey: string) => {
     const info = workspaceByKey.get(rootKey);
-    const plan = runArchivePlan(rootKey, liveInput());
+    const data = liveInput();
+    const run = findRun(rootKey, data);
+    const plan = run && runArchivePlan(run, data);
     if (!plan || plan.targets.length === 0) {
       show(archiveSkippedToast(info ? titleOf(info) : "the run"));
       return;

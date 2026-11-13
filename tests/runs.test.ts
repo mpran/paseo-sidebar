@@ -10,6 +10,7 @@ import {
   captureRunsHold,
   coordinatorAgent,
   doneFoldKey,
+  findRun,
   findRuns,
   flattenRuns,
   runArchivePlan,
@@ -401,6 +402,10 @@ describe("runsSections", () => {
 });
 
 describe("Archive run", () => {
+  const planFor = (data: RunsInput, id = "r") => {
+    const run = findRun(key(id), data);
+    return run && runArchivePlan(run, data);
+  };
   const finished = () => [
     ws("r", "docksnap", { title: "Rates run", statusEnteredAt: t(1) }),
     ws("w1", "docksnap", { title: "Worker 1", statusEnteredAt: t(1), ...workerOf("a-r") }),
@@ -427,7 +432,7 @@ describe("Archive run", () => {
   });
 
   it("archives the run and its members, deepest first, and names them run first in tree order", () => {
-    const plan = runArchivePlan(key("r"), runsInput(finished(), coordinatorAgents))!;
+    const plan = planFor(runsInput(finished(), coordinatorAgents))!;
     expect(plan.names).toEqual(["Rates run", "Worker 1", "Worker 2", "Sub 1"]);
     expect(plan.targets.map((target) => target.key)).toEqual([key("w1"), key("s1"), key("w2"), key("r")]);
     expect(plan).toMatchObject({ rootKey: key("r"), root: "Rates run", rootArchived: true, keptWork: [], keptPinned: [] });
@@ -437,18 +442,14 @@ describe("Archive run", () => {
     const workspaces = finished().map((item) =>
       item.key === key("w1") ? { ...item, pinnedAt: "2026-01-01T00:00:00.000Z" } : item,
     );
-    const plan = runArchivePlan(
-      key("r"),
-      runsInput(workspaces, coordinatorAgents, { gits: { w2: git(true, 0), s1: null } }),
-    )!;
+    const plan = planFor(runsInput(workspaces, coordinatorAgents, { gits: { w2: git(true, 0), s1: null } }))!;
     expect(plan.names).toEqual(["Rates run"]);
     expect(plan.keptWork).toEqual(["Worker 2", "Sub 1"]);
     expect(plan.keptPinned).toEqual(["Worker 1"]);
   });
 
   it("keeps a merged member whose remote branch is gone: commits after the merge can't be checked", () => {
-    const plan = runArchivePlan(
-      key("r"),
+    const plan = planFor(
       runsInput(finished(), coordinatorAgents, {
         prs: { w1: pr({ state: "merged" }) },
         gits: { w1: git(false, null, 3) },
@@ -458,7 +459,7 @@ describe("Archive run", () => {
   });
 
   it("keeps the run itself on the same terms", () => {
-    const plan = runArchivePlan(key("r"), runsInput(finished(), coordinatorAgents, { gits: { r: git(false, 2) } }))!;
+    const plan = planFor(runsInput(finished(), coordinatorAgents, { gits: { r: git(false, 2) } }))!;
     expect(plan.rootArchived).toBe(false);
     expect(plan.names).toEqual(["Worker 1", "Worker 2", "Sub 1"]);
     expect(plan.keptWork).toEqual(["Rates run"]);
@@ -474,9 +475,9 @@ describe("Archive run", () => {
 
   it("has no plan for a run that isn't finished, or before the feed is ready", () => {
     const busy = finished().map((item) => (item.key === key("s1") ? { ...item, indicator: "running" as const } : item));
-    expect(runArchivePlan(key("r"), runsInput(busy, coordinatorAgents))).toBeNull();
-    expect(runArchivePlan(key("r"), runsInput(finished(), coordinatorAgents, { loaded: () => false }))).toBeNull();
-    expect(runArchivePlan(key("w1"), runsInput(finished(), coordinatorAgents))).toBeNull();
+    expect(planFor(runsInput(busy, coordinatorAgents))).toBeNull();
+    expect(planFor(runsInput(finished(), coordinatorAgents, { loaded: () => false }))).toBeNull();
+    expect(planFor(runsInput(finished(), coordinatorAgents), "w1")).toBeNull();
   });
 
   describe("runArchiveStillOk", () => {

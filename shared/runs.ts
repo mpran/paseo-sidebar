@@ -138,6 +138,11 @@ export function findRuns(input: ViewInput): RunStructure {
   return { runs, gone, outside };
 }
 
+/** The run rooted at `rootKey`, or null when that workspace roots none. */
+export function findRun(rootKey: string, input: ViewInput): Run | null {
+  return findRuns(input).runs.find((run) => run.root.key === rootKey) ?? null;
+}
+
 /** The run's coordinator agent: the parent agent its direct workers name, latest active first. */
 export function coordinatorAgent(run: Run, agents: readonly AgentDetail[]): AgentDetail | null {
   const named = new Set(
@@ -434,7 +439,7 @@ function buildRun(context: Context, run: Run, done: Set<string>): BuiltRun {
  */
 function headerActions(context: Context, run: Run): QueueAction[] {
   if (liveFinished(run)) {
-    const plan = runArchivePlan(run.root.key, context.input);
+    const plan = runArchivePlan(run, context.input);
     return plan && plan.targets.length > 0
       ? [
           {
@@ -669,14 +674,13 @@ function keptFor(input: RunsInput, workspace: WorkspaceInfo): "pinned" | "work" 
 }
 
 /**
- * What Archive run takes for the run rooted at `rootKey`, on the data given: null unless the run
- * is finished and its feed loaded and healthy. Archiving goes deepest first, so each member is
- * still in the run when its turn comes.
+ * What Archive run takes for `run`, on the data given: null unless the run is finished and its
+ * feed loaded and healthy. Archiving goes deepest first, so each member is still in the run when
+ * its turn comes.
  */
-export function runArchivePlan(rootKey: string, input: RunsInput): RunArchivePlan | null {
-  if (!feedReady(rootKey, input)) return null;
-  const run = findRuns(input).runs.find((item) => item.root.key === rootKey);
-  if (!run || !liveFinished(run)) return null;
+export function runArchivePlan(run: Run, input: RunsInput): RunArchivePlan | null {
+  const rootKey = run.root.key;
+  if (!feedReady(rootKey, input) || !liveFinished(run)) return null;
   const ordered = treeOrder(run, (workers) => sortWorkers(workers, livePlacement));
   const archive = new Set<string>();
   const keptWork: string[] = [];
