@@ -49,6 +49,8 @@ function ws(
     statusEnteredAt: null,
     lastPromptAt: null,
     createdAt: null,
+    kind: "worktree",
+    diffStat: null,
     ...options,
   };
 }

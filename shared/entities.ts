@@ -1,5 +1,5 @@
 import type { Indicator } from "./status";
-import type { AgentInfo, WorkspaceInfo } from "./tree";
+import type { AgentInfo, DiffStat, WorkspaceInfo, WorkspaceKind } from "./tree";
 
 /**
  * The query hooks return refs only. The view reads the fields the tree needs by encoding them
@@ -18,6 +18,8 @@ export interface WorkspaceFields {
   readonly statusEnteredAt: string | null;
   readonly lastPromptAt: string | null;
   readonly createdAt: string | null;
+  readonly kind: WorkspaceKind;
+  readonly diffStat: { readonly additions: number; readonly deletions: number } | null;
 }
 
 type EncodedWorkspace = [
@@ -33,6 +35,8 @@ type EncodedWorkspace = [
   string | null,
   string | null,
   string | null,
+  WorkspaceKind,
+  DiffStat | null,
 ];
 
 export function encodeWorkspace(workspace: WorkspaceFields): string {
@@ -49,6 +53,10 @@ export function encodeWorkspace(workspace: WorkspaceFields): string {
     workspace.statusEnteredAt,
     workspace.lastPromptAt,
     workspace.createdAt,
+    workspace.kind,
+    workspace.diffStat
+      ? { additions: workspace.diffStat.additions, deletions: workspace.diffStat.deletions }
+      : null,
   ];
   return JSON.stringify(fields);
 }
@@ -74,6 +82,8 @@ export function decodeWorkspace(key: string, encoded: string): WorkspaceInfo {
     statusEnteredAt,
     lastPromptAt,
     createdAt,
+    kind,
+    diffStat,
   ] = JSON.parse(encoded) as EncodedWorkspace;
   return {
     key,
@@ -89,6 +99,8 @@ export function decodeWorkspace(key: string, encoded: string): WorkspaceInfo {
     statusEnteredAt: parseTime(statusEnteredAt),
     lastPromptAt: parseTime(lastPromptAt),
     createdAt: parseTime(createdAt),
+    kind,
+    diffStat,
   };
 }
 
@@ -98,6 +110,88 @@ export function encodeAgent(agent: { readonly workspace: { readonly key: string 
 
 export function decodeAgent(key: string, encoded: string): AgentInfo {
   return { key, workspaceKey: encoded };
+}
+
+export type AgentStatus = "initializing" | "idle" | "running" | "error" | "closed";
+export type AttentionReason = "finished" | "error" | "permission";
+
+/** What prompt actions read to pick a workspace's agent and address it. */
+export interface AgentDetail {
+  key: string;
+  workspaceKey: string;
+  status: AgentStatus;
+  requiresAttention: boolean;
+  attentionReason: AttentionReason | null;
+  lastActivityAt: number | null;
+  createdAt: number | null;
+  currentModeId: string | null;
+  background: boolean;
+  title: string | null;
+}
+
+export interface AgentDetailFields {
+  readonly workspace: { readonly key: string };
+  readonly status: AgentStatus;
+  readonly requiresAttention: boolean;
+  readonly attentionReason: AttentionReason | null;
+  readonly lastActivityAt: string;
+  readonly createdAt: string;
+  readonly currentModeId: string | null;
+  readonly background: boolean;
+  readonly title: string | null;
+}
+
+type EncodedAgent = [
+  string,
+  AgentStatus,
+  boolean,
+  AttentionReason | null,
+  string,
+  string,
+  string | null,
+  boolean,
+  string | null,
+];
+
+export function encodeAgentDetail(agent: AgentDetailFields): string {
+  const fields: EncodedAgent = [
+    agent.workspace.key,
+    agent.status,
+    agent.requiresAttention,
+    agent.attentionReason,
+    agent.lastActivityAt,
+    agent.createdAt,
+    agent.currentModeId,
+    agent.background,
+    agent.title,
+  ];
+  return JSON.stringify(fields);
+}
+
+export function decodeAgentDetail(key: string, encoded: string): AgentDetail {
+  const [
+    workspaceKey,
+    status,
+    requiresAttention,
+    attentionReason,
+    lastActivityAt,
+    createdAt,
+    currentModeId,
+    background,
+    title,
+  ] = JSON.parse(encoded) as EncodedAgent;
+  return {
+    key,
+    workspaceKey,
+    status,
+    requiresAttention,
+    attentionReason,
+    lastActivityAt: parseTime(lastActivityAt),
+    createdAt: parseTime(createdAt),
+    currentModeId,
+    background,
+    title,
+  };
 }
 
 export interface AgentTitleFields {

@@ -10,6 +10,13 @@ export interface ProjectInfo {
   name: string;
 }
 
+export type WorkspaceKind = "directory" | "local_checkout" | "checkout" | "worktree";
+
+export interface DiffStat {
+  additions: number;
+  deletions: number;
+}
+
 export interface WorkspaceInfo {
   /** Workspace ref key. */
   key: string;
@@ -28,6 +35,8 @@ export interface WorkspaceInfo {
   /** Epoch ms of the last user prompt, or null. */
   lastPromptAt: number | null;
   createdAt: number | null;
+  kind: WorkspaceKind;
+  diffStat: DiffStat | null;
 }
 
 export interface AgentInfo {

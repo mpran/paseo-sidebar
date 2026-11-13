@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   decodeAgent,
+  decodeAgentDetail,
   decodeAgentTitles,
   decodeWorkspace,
   encodeAgent,
+  encodeAgentDetail,
   encodeAgentTitle,
   encodeWorkspace,
   hasSearchableTitle,
@@ -27,6 +29,8 @@ describe("workspace encoding", () => {
       statusEnteredAt: "2026-11-12T10:00:00.000Z",
       lastPromptAt: "2026-11-12T09:30:00.000Z",
       createdAt: "2026-11-01T08:00:00.000Z",
+      kind: "worktree" as const,
+      diffStat: { additions: 12, deletions: 3 },
     };
     expect(decodeWorkspace(snapshot.ref.key, encodeWorkspace(snapshot))).toEqual({
       key: ref("w1").key,
@@ -42,6 +46,8 @@ describe("workspace encoding", () => {
       statusEnteredAt: Date.parse("2026-11-12T10:00:00.000Z"),
       lastPromptAt: Date.parse("2026-11-12T09:30:00.000Z"),
       createdAt: Date.parse("2026-11-01T08:00:00.000Z"),
+      kind: "worktree",
+      diffStat: { additions: 12, deletions: 3 },
     });
   });
 
@@ -60,6 +66,8 @@ describe("workspace encoding", () => {
       statusEnteredAt: null,
       lastPromptAt: null,
       createdAt: "not a date",
+      kind: "local_checkout" as const,
+      diffStat: null,
     };
     expect(decodeWorkspace(snapshot.ref.key, encodeWorkspace(snapshot))).toMatchObject({
       title: null,
@@ -71,6 +79,8 @@ describe("workspace encoding", () => {
       statusEnteredAt: null,
       lastPromptAt: null,
       createdAt: null,
+      kind: "local_checkout",
+      diffStat: null,
     });
   });
 
@@ -89,6 +99,8 @@ describe("workspace encoding", () => {
       statusEnteredAt: "2026-11-12T10:00:00.000Z",
       lastPromptAt: null,
       createdAt: null,
+      kind: "worktree" as const,
+      diffStat: null,
     });
     expect(encodeWorkspace(make())).toBe(encodeWorkspace(make()));
   });
@@ -100,6 +112,57 @@ describe("agent encoding", () => {
       key: ref("a1").key,
       workspaceKey: ref("w1").key,
     });
+  });
+});
+
+describe("agent detail encoding", () => {
+  const agent = (fields: Record<string, unknown> = {}) => ({
+    ref: ref("a1"),
+    workspace: ref("w1"),
+    status: "running" as const,
+    requiresAttention: false,
+    attentionReason: null,
+    lastActivityAt: "2026-11-12T10:00:00.000Z",
+    createdAt: "2026-11-12T09:00:00.000Z",
+    currentModeId: "plan",
+    background: false,
+    title: "Fix rates",
+    ...fields,
+  });
+
+  it("round-trips the fields the queues read", () => {
+    expect(decodeAgentDetail(ref("a1").key, encodeAgentDetail(agent()))).toEqual({
+      key: ref("a1").key,
+      workspaceKey: ref("w1").key,
+      status: "running",
+      requiresAttention: false,
+      attentionReason: null,
+      lastActivityAt: Date.parse("2026-11-12T10:00:00.000Z"),
+      createdAt: Date.parse("2026-11-12T09:00:00.000Z"),
+      currentModeId: "plan",
+      background: false,
+      title: "Fix rates",
+    });
+  });
+
+  it("keeps attention and drops unparsable times", () => {
+    const decoded = decodeAgentDetail(
+      ref("a1").key,
+      encodeAgentDetail(
+        agent({ requiresAttention: true, attentionReason: "permission", lastActivityAt: "x", title: null }),
+      ),
+    );
+    expect(decoded).toMatchObject({
+      requiresAttention: true,
+      attentionReason: "permission",
+      lastActivityAt: null,
+      title: null,
+    });
+  });
+
+  it("encodes equal agents to equal strings", () => {
+    expect(encodeAgentDetail(agent())).toBe(encodeAgentDetail(agent()));
+    expect(encodeAgentDetail(agent({ status: "idle" }))).not.toBe(encodeAgentDetail(agent()));
   });
 });
 
