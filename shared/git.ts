@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parsePlacementKey } from "./placement";
 
 // Git and script status from Paseo's raw workspace descriptor (`gitRuntime`, `scripts`), outside
 // the sidebar-view contract like the PR field. Unknown values read as unknown, never as clean.
@@ -171,4 +172,39 @@ export function archiveRisk(
     reasons: work.unknown ? [...work.reasons, UNKNOWN_REASON] : work.reasons,
     branchDeleted: false,
   };
+}
+
+// ------------------------------------------------------------------ confirm-time re-check
+
+/** What an archive re-checks against at confirm: the feed as it is now. */
+export interface ArchiveData {
+  prs: ReadonlyMap<string, { state: string; headRef: string | null }>;
+  gits: ReadonlyMap<string, GitInfo>;
+  health: { pr: boolean; git: boolean };
+  /** The host's feed has had a full load since its last subscribe and isn't failing. */
+  loaded(hostId: string): boolean;
+}
+
+/** The workspace's host has fully loaded and both families are healthy. */
+export function feedReady(workspaceKey: string, data: ArchiveData): boolean {
+  const hostId = parsePlacementKey(workspaceKey)?.hostId;
+  return hostId !== undefined && data.loaded(hostId) && data.health.pr && data.health.git;
+}
+
+/** What an archive confirmation shows; a row that doesn't know reads as git status unknown. */
+export function shownRisk(risk: ArchiveRisk | null): ArchiveRisk {
+  return risk ?? { reasons: [UNKNOWN_REASON], branchDeleted: false };
+}
+
+/**
+ * Whether an archive can go ahead at confirm: the feed is ready, and the risk on current data
+ * is no more than the dialog showed, with branch deleted unchanged.
+ */
+export function archiveStillOk(workspaceKey: string, shown: ArchiveRisk, data: ArchiveData): boolean {
+  if (!feedReady(workspaceKey, data)) return false;
+  const now = archiveRisk(data.prs.get(workspaceKey) ?? null, data.gits.get(workspaceKey) ?? null);
+  return (
+    now.branchDeleted === shown.branchDeleted &&
+    now.reasons.every((reason) => shown.reasons.includes(reason))
+  );
 }

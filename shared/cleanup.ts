@@ -1,7 +1,15 @@
 import type { AgentDetail, QueueFields } from "./entities";
-import { type ArchiveRisk, type GitInfo, type ScriptInfo, archiveRisk } from "./git";
+import {
+  type ArchiveRisk,
+  type GitInfo,
+  type ScriptInfo,
+  archiveRisk,
+  archiveStillOk,
+  feedReady,
+} from "./git";
 import type { FeedHealth, PrInfo } from "./pr";
 import { agentsByWorkspace } from "./prompts";
+import { shipArchiveOk } from "./ship";
 import {
   type KillTarget,
   type LinePart,
@@ -212,6 +220,8 @@ export interface CleanupInput extends ViewInput {
   /** Live terminals by workspace ref key; none for hosts whose terminals can't be listed. */
   terminals: ReadonlyMap<string, readonly TerminalInfo[]>;
   now: number;
+  /** The host's feed has fully loaded since its last subscribe; what a confirm requires. */
+  loaded(hostId: string): boolean;
 }
 
 const NO_TERMINALS: readonly TerminalInfo[] = [];
@@ -270,13 +280,55 @@ function bucketOf(context: Context, workspace: WorkspaceInfo): CleanupSectionId 
   return cleanupBucket(factsOf(context, workspace));
 }
 
-/** The workspace's section on current data, holds ignored: what a confirm re-checks. */
+/**
+ * The workspace's section on current data, holds ignored: what a confirm re-checks. Null until
+ * its host has fully loaded, and while either family is in error.
+ */
 export function currentCleanupSection(
   workspaceKey: string,
   input: CleanupInput,
 ): CleanupSectionId | null {
+  if (!feedReady(workspaceKey, input)) return null;
   const workspace = activeWorkspaces(input).find((item) => item.key === workspaceKey);
   return workspace ? bucketOf(contextOf(input), workspace) : null;
+}
+
+/**
+ * A Cleanup row's Archive at confirm: the row is still in the section it was pressed in, on a
+ * loaded, healthy feed, and risks no more than the dialog showed.
+ */
+export function cleanupArchiveOk(
+  workspaceKey: string,
+  section: CleanupSectionId | null,
+  shown: ArchiveRisk,
+  input: CleanupInput,
+): boolean {
+  return (
+    section !== null &&
+    currentCleanupSection(workspaceKey, input) === section &&
+    archiveStillOk(workspaceKey, shown, input)
+  );
+}
+
+/** Where an archive was pressed, and the risk its confirmation showed. */
+export type ArchivePress =
+  /** Cleanup's row button, in the section the row belonged to at the press. */
+  | { from: "cleanup"; section: CleanupSectionId | null; shown: ArchiveRisk }
+  /** Ship's Landed button. */
+  | { from: "ship"; shown: ArchiveRisk }
+  /** A row menu in a queue mode. */
+  | { from: "menu"; shown: ArchiveRisk };
+
+/** Every queue archive's confirm-time decision; false means refuse with the skipped toast. */
+export function archivePressOk(press: ArchivePress, workspaceKey: string, input: CleanupInput): boolean {
+  switch (press.from) {
+    case "cleanup":
+      return cleanupArchiveOk(workspaceKey, press.section, press.shown, input);
+    case "ship":
+      return shipArchiveOk(workspaceKey, press.shown, input);
+    case "menu":
+      return archiveStillOk(workspaceKey, press.shown, input);
+  }
 }
 
 export function captureCleanupHold(workspace: WorkspaceInfo, input: CleanupInput): QueueHold | null {

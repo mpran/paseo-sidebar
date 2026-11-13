@@ -12,8 +12,10 @@ import {
 } from "react-native";
 import {
   CLEANUP_FOOTER,
+  type ArchivePress,
   type CleanupInput,
   type CleanupResult,
+  archivePressOk,
   archiveSkippedToast,
   bulkArchiveToast,
   captureCleanupHold,
@@ -38,6 +40,7 @@ import {
 } from "../shared/confirm";
 import { type DragSubject, dropVerdict } from "../shared/drop";
 import type { Size } from "../shared/geometry";
+import { shownRisk } from "../shared/git";
 import { type NavKey, POINTER_FOCUS_MS, focusFromKeyboard, navigate } from "../shared/keyboard";
 import {
   EMPTY_LAYOUT,
@@ -279,17 +282,33 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const agentDetails = useAgentDetails(sortsByFeed);
   const queueFields = useQueueFields(sortsByFeed);
   const shipInput = useMemo<ShipInput>(
-    () => ({ ...viewInput, ...feed, agents: agentDetails.agents, fields: queueFields }),
-    [viewInput, feed.prs, feed.gits, feed.health, agentDetails.agents, queueFields],
+    () => ({
+      ...viewInput,
+      ...feed,
+      agents: agentDetails.agents,
+      fields: queueFields,
+      loaded: prStore.loaded,
+    }),
+    [viewInput, feed.prs, feed.gits, feed.health, agentDetails.agents, queueFields, prStore],
   );
   const terminals = useTerminalData(mode === "cleanup");
   const cleanupInput = useMemo<CleanupInput>(
     () => ({ ...shipInput, terminals: terminals.data.byWorkspace, now }),
     [shipInput, terminals.data.byWorkspace, now],
   );
-  // What a confirm re-checks against: the data as of the latest render.
+  // What a confirm re-checks against: the latest render's input with the feed as it is now.
   const cleanupInputRef = useRef(cleanupInput);
   cleanupInputRef.current = cleanupInput;
+  const liveInput = useCallback(
+    (): CleanupInput => ({
+      ...cleanupInputRef.current,
+      prs: prStore.prs(),
+      gits: prStore.gits(),
+      health: prStore.health(),
+      loaded: prStore.loaded,
+    }),
+    [prStore],
+  );
 
   // ---------------------------------------------------------------- held row
 
@@ -757,7 +776,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         void (async () => {
           markBusy(headerKey, true);
           const outcome = await runBulkArchive(targets, {
-            stillSafe: (key) => currentCleanupSection(key, cleanupInputRef.current) === "safe",
+            stillSafe: (key) => currentCleanupSection(key, liveInput()) === "safe",
             archive: async (key) => {
               const ref = entities.workspaceRefs.get(key);
               if (!ref) return { error: "the workspace isn’t available any more" };
@@ -1085,15 +1104,23 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                 show({ message: `Couldn't copy the branch: ${message(error)}`, error: true }),
             );
           } else if (action === "archive") {
-            // Queue rows know what archiving would lose.
-            const risk = workspace.queue?.risk ?? null;
+            // Queue rows know what archiving would lose, or warn that they don't, and re-check
+            // it at confirm.
+            const risk = queueMode ? shownRisk(workspace.queue?.risk ?? null) : null;
             next(() =>
               setConfirm({
                 confirmation: archiveConfirmationFor(workspace.title, risk),
                 key: row.key,
                 keyboard,
                 focusAfter: row.parentKey,
-                run: () => void archiveWorkspace(workspace.workspaceKey),
+                run: () => {
+                  const press: ArchivePress | null = risk && { from: "menu", shown: risk };
+                  if (press && !archivePressOk(press, workspace.workspaceKey, liveInput())) {
+                    show(archiveSkippedToast(workspace.title));
+                    return;
+                  }
+                  void archiveWorkspace(workspace.workspaceKey);
+                },
               }),
             );
           }
@@ -1126,6 +1153,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       show,
       workspaceAction,
       archiveWorkspace,
+      queueMode,
+      liveInput,
     ],
   );
 
@@ -1288,9 +1317,18 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           return;
         }
         case "archive": {
-          // Cleanup re-checks the row on current data: one that changed since isn't archived.
-          const section =
-            mode === "cleanup" ? currentCleanupSection(workspace.workspaceKey, cleanupInput) : null;
+          // The row is re-checked on current data at confirm: one that changed isn't archived.
+          const shown = { reasons: [...action.reasons], branchDeleted: action.branchDeleted === true };
+          const press: ArchivePress =
+            mode === "cleanup"
+              ? {
+                  from: "cleanup",
+                  section: currentCleanupSection(workspace.workspaceKey, cleanupInput),
+                  shown,
+                }
+              : mode === "ship"
+                ? { from: "ship", shown }
+                : { from: "menu", shown };
           setConfirm({
             confirmation: action.branchDeleted
               ? branchDeletedConfirmation(workspace.title)
@@ -1299,10 +1337,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             keyboard: false,
             focusAfter: null,
             run: () => {
-              if (
-                section !== null &&
-                currentCleanupSection(workspace.workspaceKey, cleanupInputRef.current) !== section
-              ) {
+              if (!archivePressOk(press, workspace.workspaceKey, liveInput())) {
                 show(archiveSkippedToast(workspace.title));
                 return;
               }

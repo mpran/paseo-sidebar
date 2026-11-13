@@ -1,5 +1,5 @@
 import type { AgentDetail, QueueFields } from "./entities";
-import { type ArchiveRisk, type GitInfo, archiveRisk, unpushed } from "./git";
+import { type ArchiveRisk, type GitInfo, archiveRisk, archiveStillOk, feedReady, unpushed } from "./git";
 import type { FeedHealth, PrInfo } from "./pr";
 import {
   OPEN_PR_PROMPT,
@@ -91,6 +91,8 @@ export interface ShipInput extends ViewInput {
   agents: readonly AgentDetail[];
   /** Kind and diff size by workspace ref key; a workspace without an entry has neither yet. */
   fields: ReadonlyMap<string, QueueFields>;
+  /** The host's feed has fully loaded since its last subscribe; what a confirm requires. */
+  loaded(hostId: string): boolean;
 }
 
 function diffStatOf(input: ShipInput, workspace: WorkspaceInfo): DiffStat | null {
@@ -102,6 +104,26 @@ function bucketOf(input: ShipInput, workspace: WorkspaceInfo): ShipSectionId | n
     { indicator: workspace.indicator, kind: input.fields.get(workspace.key)?.kind ?? null },
     input.prs.get(workspace.key) ?? null,
     input.health.git ? (input.gits.get(workspace.key) ?? null) : null,
+  );
+}
+
+/** An agent is working or waiting in the workspace: Landed offers no Archive meanwhile. */
+function busy(workspace: WorkspaceInfo): boolean {
+  return workspace.indicator === "running" || workspace.indicator === "needs_input";
+}
+
+/**
+ * Landed's Archive at confirm: on a loaded, healthy feed the workspace is still in Landed with
+ * no agent working or waiting, and risks no more than the dialog showed.
+ */
+export function shipArchiveOk(workspaceKey: string, shown: ArchiveRisk, input: ShipInput): boolean {
+  if (!feedReady(workspaceKey, input)) return false;
+  const workspace = activeWorkspaces(input).find((item) => item.key === workspaceKey);
+  return (
+    workspace !== undefined &&
+    !busy(workspace) &&
+    bucketOf(input, workspace) === "landed" &&
+    archiveStillOk(workspaceKey, shown, input)
   );
 }
 
@@ -173,7 +195,8 @@ function shipRow(context: Context, workspace: WorkspaceInfo, section: ShipSectio
   let line2: LinePart[];
   let line3: QueueRow["line3"] = null;
   let action: QueueAction | null = null;
-  let risk: ArchiveRisk | null = null;
+  // The row menu's archive warns with this, on every row.
+  const risk: ArchiveRisk | null = input.health.git ? archiveRisk(pr, git) : null;
   switch (section) {
     case "merge":
       line2 = [
@@ -210,8 +233,7 @@ function shipRow(context: Context, workspace: WorkspaceInfo, section: ShipSectio
       break;
     case "landed": {
       const parts: LinePart[] = pr ? [{ kind: "pr", pr, words: false }, text(pr.state)] : [];
-      if (input.health.git) {
-        risk = archiveRisk(pr, git);
+      if (risk) {
         const { reasons, branchDeleted } = risk;
         if (branchDeleted) parts.push(text("remote branch deleted"));
         else if (reasons.length > 0)
@@ -219,14 +241,15 @@ function shipRow(context: Context, workspace: WorkspaceInfo, section: ShipSectio
             { kind: "glyph", icon: "TriangleAlert", tone: "warning", text: null, tooltip: "Holds work" },
             text(reasons.join(", ")),
           );
-        action = {
-          id: "archive",
-          label: "Archive",
-          icon: null,
-          kind: reasons.length > 0 ? "danger" : "default",
-          reasons,
-          ...(branchDeleted ? { branchDeleted: true as const } : {}),
-        };
+        if (!busy(workspace))
+          action = {
+            id: "archive",
+            label: "Archive",
+            icon: null,
+            kind: reasons.length > 0 || branchDeleted ? "danger" : "default",
+            reasons,
+            ...(branchDeleted ? { branchDeleted: true as const } : {}),
+          };
       }
       line2 = tail(parts);
       break;

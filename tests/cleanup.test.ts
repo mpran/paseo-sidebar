@@ -12,6 +12,8 @@ import {
   cleanupNotice,
   cleanupSections,
   cleanupStrip,
+  archivePressOk,
+  cleanupArchiveOk,
   currentCleanupSection,
   idleSince,
   idleText,
@@ -84,14 +86,23 @@ function cleanupInput(
   workspaces: CleanWs[],
   data: {
     prs?: Record<string, PrInfo>;
-    gits?: Record<string, GitInfo>;
+    /** null: the feed has no git entry for it. */
+    gits?: Record<string, GitInfo | null>;
     terminals?: Record<string, TerminalInfo[]>;
   } = {},
-  options: { health?: FeedHealth; agents?: AgentDetail[]; treeAgents?: ReturnType<typeof treeAgent>[]; now?: number } = {},
+  options: {
+    health?: FeedHealth;
+    agents?: AgentDetail[];
+    treeAgents?: ReturnType<typeof treeAgent>[];
+    now?: number;
+    loaded?: (hostId: string) => boolean;
+  } = {},
 ): CleanupInput {
   const base = input(workspaces, options.treeAgents ?? []);
   const gits = new Map(workspaces.map((workspace) => [workspace.key, clean]));
-  for (const [id, info] of Object.entries(data.gits ?? {})) gits.set(key(id), info);
+  for (const [id, info] of Object.entries(data.gits ?? {}))
+    if (info === null) gits.delete(key(id));
+    else gits.set(key(id), info);
   return {
     ...base,
     prs: new Map(Object.entries(data.prs ?? {}).map(([id, info]) => [key(id), info])),
@@ -103,6 +114,7 @@ function cleanupInput(
     ),
     terminals: new Map(Object.entries(data.terminals ?? {}).map(([id, list]) => [key(id), list])),
     now: options.now ?? NOW,
+    loaded: options.loaded ?? (() => true),
   };
 }
 
@@ -557,6 +569,106 @@ describe("currentCleanupSection", () => {
       "holds",
     );
   });
+
+  it("is null until the workspace's host has fully loaded", () => {
+    const data = (loaded: (hostId: string) => boolean) =>
+      cleanupInput([ws("a", "brain")], { prs: { a: pr() } }, { loaded });
+    expect(currentCleanupSection(key("a"), data((host) => host === "mac"))).toBe("safe");
+    expect(currentCleanupSection(key("a"), data((host) => host !== "mac"))).toBeNull();
+  });
+
+  it("is null while either family is in error", () => {
+    const data = (health: FeedHealth) => cleanupInput([ws("a", "brain")], { prs: { a: pr() } }, { health });
+    expect(currentCleanupSection(key("a"), data({ pr: true, git: false }))).toBeNull();
+    expect(currentCleanupSection(key("a"), data({ pr: false, git: true }))).toBeNull();
+  });
+
+  it("is null for a pinned, archiving or live coordinator workspace", () => {
+    const prs = { a: pr() };
+    const one = (workspace: CleanWs) => currentCleanupSection(key("a"), cleanupInput([workspace], { prs }));
+    expect(one(ws("a", "brain"))).toBe("safe");
+    expect(one(ws("a", "brain", { pinnedAt: "2026-01-01T00:00:00.000Z" }))).toBeNull();
+    expect(one(ws("a", "brain", { archiving: true }))).toBeNull();
+    const coordinator = currentCleanupSection(
+      key("a"),
+      cleanupInput([ws("a", "brain"), ws("w", "brain", { indicator: "running", ...workerOf("aa") })], { prs }, {
+        treeAgents: [treeAgent("aa", "a")],
+      }),
+    );
+    expect(coordinator).toBeNull();
+  });
+});
+
+describe("archivePressOk", () => {
+  const nothing = { reasons: [], branchDeleted: false };
+  const unknown = { reasons: ["git status unknown"], branchDeleted: false };
+
+  it("re-checks Cleanup's button against its section, Ship's against Landed, a menu against its risk", () => {
+    const data = cleanupInput([ws("a", "brain")], { prs: { a: pr() } });
+    expect(archivePressOk({ from: "cleanup", section: "safe", shown: nothing }, key("a"), data)).toBe(true);
+    expect(archivePressOk({ from: "cleanup", section: null, shown: nothing }, key("a"), data)).toBe(false);
+    expect(archivePressOk({ from: "ship", shown: nothing }, key("a"), data)).toBe(true);
+    expect(archivePressOk({ from: "menu", shown: unknown }, key("a"), data)).toBe(true);
+    const open = cleanupInput([ws("a", "brain")], { prs: { a: pr({ state: "open" }) }, gits: { a: git(true, 0) } });
+    expect(archivePressOk({ from: "ship", shown: nothing }, key("a"), open)).toBe(false);
+    expect(archivePressOk({ from: "menu", shown: unknown }, key("a"), open)).toBe(false);
+    expect(archivePressOk({ from: "menu", shown: { reasons: ["uncommitted changes"], branchDeleted: false } }, key("a"), open)).toBe(true);
+  });
+
+  it("refuses every press while the host reloads", () => {
+    const data = cleanupInput([ws("a", "brain")], { prs: { a: pr() } }, { loaded: () => false });
+    expect(archivePressOk({ from: "cleanup", section: "safe", shown: nothing }, key("a"), data)).toBe(false);
+    expect(archivePressOk({ from: "ship", shown: nothing }, key("a"), data)).toBe(false);
+    expect(archivePressOk({ from: "menu", shown: unknown }, key("a"), data)).toBe(false);
+  });
+});
+
+describe("a workspace the feed doesn't know", () => {
+  const can = ["safe", "deleted", "closed", "idle"].map((id) => `section:cleanup:${id}`);
+  const archivable = (data: CleanupInput) => {
+    const { sections } = cleanupSections(data, []);
+    return [
+      sections.filter((section) => can.includes(section.key)).flatMap((section) => section.children),
+      currentCleanupSection(key("a"), data),
+    ] as const;
+  };
+
+  it("never lands in a section that can go without git data, PR or not", () => {
+    const cases: Record<string, PrInfo>[] = [{ a: pr() }, { a: pr({ state: "closed" }) }, {}];
+    for (const prs of cases) {
+      const [rows, current] = archivable(cleanupInput([ws("a", "brain")], { prs, gits: { a: null } }));
+      expect(rows).toEqual([]);
+      expect(current === null || current === "holds").toBe(true);
+    }
+  });
+});
+
+describe("cleanupArchiveOk", () => {
+  const data = (fields: Partial<Parameters<typeof cleanupInput>[2]> = {}, gits: Record<string, GitInfo | null> = {}) =>
+    cleanupInput([ws("a", "brain")], { prs: { a: pr() }, gits }, fields);
+  const nothing = { reasons: [], branchDeleted: false };
+
+  it("archives only while the row is still in the section it was pressed in", () => {
+    expect(cleanupArchiveOk(key("a"), "safe", nothing, data())).toBe(true);
+    expect(cleanupArchiveOk(key("a"), "closed", nothing, data())).toBe(false);
+    expect(cleanupArchiveOk(key("a"), "safe", nothing, data({}, { a: git(true, 0) }))).toBe(false);
+  });
+
+  it("refuses without a section", () => {
+    expect(cleanupArchiveOk(key("a"), null, nothing, data())).toBe(false);
+  });
+
+  it("refuses while the host reloads or a family is in error", () => {
+    expect(cleanupArchiveOk(key("a"), "safe", nothing, data({ loaded: () => false }))).toBe(false);
+    expect(cleanupArchiveOk(key("a"), "safe", nothing, data({ health: { pr: true, git: false } }))).toBe(false);
+    expect(cleanupArchiveOk(key("a"), "safe", nothing, data({ health: { pr: false, git: true } }))).toBe(false);
+  });
+
+  it("refuses when branch deleted changed", () => {
+    const deleted = data({}, { a: git(false, null, 2) });
+    expect(cleanupArchiveOk(key("a"), "deleted", { reasons: [], branchDeleted: true }, deleted)).toBe(true);
+    expect(cleanupArchiveOk(key("a"), "deleted", nothing, deleted)).toBe(false);
+  });
 });
 
 describe("Archive all", () => {
@@ -578,6 +690,14 @@ describe("Archive all", () => {
     });
     const single = cleanupSections(cleanupInput([three[0]!], { prs }), []);
     expect(find(single.sections, "safe")?.action).toBeUndefined();
+  });
+
+  it("takes Safe to archive rows and never a Merged, branch deleted one", () => {
+    const data = cleanupInput(three, { prs, gits: { b: git(false, null, 2) } });
+    const { sections } = cleanupSections(data, []);
+    expect(titles(find(sections, "deleted"))).toEqual(["Plum"]);
+    expect(archiveAllTargets(find(sections, "safe")!)).toEqual([key("c"), key("a")]);
+    expect(archiveAllTargets(find(sections, "deleted")!)).toEqual([]);
   });
 
   it("never sits on another section", () => {

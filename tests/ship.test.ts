@@ -6,6 +6,7 @@ import { ciGate, conflictGate, lineText, reviewGate, sizeGate } from "../shared/
 import {
   type ShipInput,
   captureShipHold,
+  shipArchiveOk,
   shipEmpty,
   shipBucket,
   shipSearchText,
@@ -173,7 +174,7 @@ const healthy: FeedHealth = { pr: true, git: true };
 function shipInput(
   workspaces: ShipWs[],
   data: { prs?: Record<string, PrInfo>; gits?: Record<string, GitInfo> } = {},
-  options: { health?: FeedHealth; agents?: AgentDetail[] } = {},
+  options: { health?: FeedHealth; agents?: AgentDetail[]; loaded?: (hostId: string) => boolean } = {},
 ): ShipInput {
   const base = input(workspaces);
   const gits = new Map(workspaces.map((workspace) => [workspace.key, clean]));
@@ -187,6 +188,7 @@ function shipInput(
     fields: new Map(
       workspaces.map((workspace) => [workspace.key, { kind: workspace.kind, diffStat: workspace.diffStat }]),
     ),
+    loaded: options.loaded ?? (() => true),
   };
 }
 
@@ -621,7 +623,7 @@ describe("Landed with the remote branch deleted", () => {
       id: "archive",
       label: "Archive",
       icon: null,
-      kind: "default",
+      kind: "danger",
       reasons: [],
       branchDeleted: true,
     });
@@ -635,6 +637,67 @@ describe("Landed with the remote branch deleted", () => {
       [],
     );
     expect(row(sections, "landed").risk).toEqual({ reasons: ["uncommitted changes"], branchDeleted: false });
+  });
+});
+
+describe("row menu risk", () => {
+  it("gives every row the risk while the git family is healthy, and none while it isn't", () => {
+    const data = (health: FeedHealth) =>
+      shipInput([ws("w", "docksnap")], { prs: { w: pr({ review: "approved" }) }, gits: { w: git(false, 2) } }, { health });
+    expect(row(shipSections(data(healthy), []).sections, "merge").risk).toEqual({
+      reasons: ["2 commits not pushed"],
+      branchDeleted: false,
+    });
+    expect(row(shipSections(data({ pr: true, git: false }), []).sections, "merge").risk).toBeUndefined();
+  });
+});
+
+describe("Landed Archive while an agent works", () => {
+  it("hides the button while the indicator is running or needs input, keeping the menu's risk", () => {
+    for (const indicator of ["running", "needs_input"] as const) {
+      const { sections } = shipSections(
+        shipInput([ws("w", "docksnap", { indicator })], { prs: { w: pr({ state: "merged" }) } }),
+        [],
+      );
+      const queue = row(sections, "landed");
+      expect(queue.action).toBeNull();
+      expect(queue.risk).toEqual({ reasons: [], branchDeleted: false });
+    }
+  });
+});
+
+describe("shipArchiveOk", () => {
+  const nothing = { reasons: [], branchDeleted: false };
+  const data = (
+    workspace = ws("w", "docksnap"),
+    gitInfo: GitInfo = clean,
+    options: Parameters<typeof shipInput>[2] = {},
+    state: "merged" | "closed" | "open" = "merged",
+  ) => shipInput([workspace], { prs: { w: pr({ state }) }, gits: { w: gitInfo } }, options);
+
+  it("archives a Landed row whose risk didn't grow", () => {
+    expect(shipArchiveOk(key("w"), nothing, data())).toBe(true);
+    const shown = { reasons: ["uncommitted changes"], branchDeleted: false };
+    expect(shipArchiveOk(key("w"), shown, data(undefined, git(true, 0)))).toBe(true);
+  });
+
+  it("refuses when the reasons grew or branch deleted changed", () => {
+    expect(shipArchiveOk(key("w"), nothing, data(undefined, git(true, 0)))).toBe(false);
+    expect(shipArchiveOk(key("w"), nothing, data(undefined, git(false, null, 3)))).toBe(false);
+    expect(shipArchiveOk(key("w"), { reasons: [], branchDeleted: true }, data())).toBe(false);
+  });
+
+  it("refuses once the row has left Landed, or its agent is working or waiting", () => {
+    expect(shipArchiveOk(key("w"), nothing, data(undefined, clean, {}, "open"))).toBe(false);
+    expect(shipArchiveOk(key("w"), nothing, data(ws("w", "docksnap", { indicator: "running" })))).toBe(false);
+    expect(shipArchiveOk(key("w"), nothing, data(ws("w", "docksnap", { indicator: "needs_input" })))).toBe(false);
+    expect(shipArchiveOk(key("x"), nothing, data())).toBe(false);
+  });
+
+  it("refuses while the host reloads or a family is in error", () => {
+    expect(shipArchiveOk(key("w"), nothing, data(undefined, clean, { loaded: () => false }))).toBe(false);
+    expect(shipArchiveOk(key("w"), nothing, data(undefined, clean, { health: { pr: true, git: false } }))).toBe(false);
+    expect(shipArchiveOk(key("w"), nothing, data(undefined, clean, { health: { pr: false, git: true } }))).toBe(false);
   });
 });
 

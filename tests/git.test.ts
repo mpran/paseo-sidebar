@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { type GitInfo, archiveRisk, parseGit, sameGit, unpushed } from "../shared/git";
+import {
+  type ArchiveData,
+  type GitInfo,
+  archiveRisk,
+  archiveStillOk,
+  feedReady,
+  parseGit,
+  sameGit,
+  shownRisk,
+  unpushed,
+} from "../shared/git";
 
 const descriptor = (fields: Record<string, unknown> = {}) => ({
   id: "w1",
@@ -220,5 +230,65 @@ describe("archiveRisk", () => {
       reasons: ["uncommitted changes", "git status unknown"],
       branchDeleted: false,
     });
+  });
+});
+
+describe("archive re-check at confirm", () => {
+  const K = (host: string, id: string) => JSON.stringify([host, id]);
+  const git = (dirty: boolean | null, ahead: number | null, aheadOfBase: number | null = null): GitInfo => ({
+    runtime: { dirty, ahead, aheadOfBase, branch: "feat/rates" },
+    scripts: [],
+  });
+  const merged = { state: "merged", headRef: "feat/rates" };
+  const data = (fields: Partial<ArchiveData> = {}): ArchiveData => ({
+    prs: new Map([[K("mac", "a"), merged]]),
+    gits: new Map([[K("mac", "a"), git(false, 0)]]),
+    health: { pr: true, git: true },
+    loaded: () => true,
+    ...fields,
+  });
+  const nothing = { reasons: [], branchDeleted: false };
+
+  it("is ready only with the host loaded and both families healthy", () => {
+    expect(feedReady(K("mac", "a"), data())).toBe(true);
+    expect(feedReady(K("mac", "a"), data({ loaded: (host) => host !== "mac" }))).toBe(false);
+    expect(feedReady(K("mac", "a"), data({ health: { pr: false, git: true } }))).toBe(false);
+    expect(feedReady(K("mac", "a"), data({ health: { pr: true, git: false } }))).toBe(false);
+    expect(feedReady("not a ref key", data())).toBe(false);
+  });
+
+  it("archives when the risk now is what the dialog showed, or less", () => {
+    expect(archiveStillOk(K("mac", "a"), nothing, data())).toBe(true);
+    const shown = { reasons: ["uncommitted changes", "git status unknown"], branchDeleted: false };
+    const dirty = data({ gits: new Map([[K("mac", "a"), git(true, 0)]]) });
+    expect(archiveStillOk(K("mac", "a"), shown, dirty)).toBe(true);
+    expect(archiveStillOk(K("mac", "a"), shown, data())).toBe(true);
+  });
+
+  it("refuses when the reasons grew", () => {
+    const dirty = data({ gits: new Map([[K("mac", "a"), git(true, 0)]]) });
+    expect(archiveStillOk(K("mac", "a"), nothing, dirty)).toBe(false);
+    const more = data({ gits: new Map([[K("mac", "a"), git(false, 3)]]) });
+    expect(archiveStillOk(K("mac", "a"), { reasons: ["1 commit not pushed"], branchDeleted: false }, more)).toBe(false);
+    expect(archiveStillOk(K("mac", "a"), nothing, data({ gits: new Map() }))).toBe(false);
+  });
+
+  it("refuses when branch deleted changed either way", () => {
+    const deleted = data({ gits: new Map([[K("mac", "a"), git(false, null, 2)]]) });
+    expect(archiveStillOk(K("mac", "a"), { reasons: [], branchDeleted: true }, deleted)).toBe(true);
+    expect(archiveStillOk(K("mac", "a"), nothing, deleted)).toBe(false);
+    expect(archiveStillOk(K("mac", "a"), { reasons: [], branchDeleted: true }, data())).toBe(false);
+  });
+
+  it("refuses while the host isn't loaded or a family is in error", () => {
+    const unknown = shownRisk(null);
+    expect(archiveStillOk(K("mac", "a"), unknown, data({ loaded: () => false }))).toBe(false);
+    expect(archiveStillOk(K("mac", "a"), unknown, data({ health: { pr: true, git: false } }))).toBe(false);
+    expect(archiveStillOk(K("mac", "a"), unknown, data({ health: { pr: false, git: true } }))).toBe(false);
+  });
+
+  it("shows an unknown risk as git status unknown", () => {
+    expect(shownRisk(null)).toEqual({ reasons: ["git status unknown"], branchDeleted: false });
+    expect(shownRisk(nothing)).toBe(nothing);
   });
 });
