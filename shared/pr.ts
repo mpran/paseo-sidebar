@@ -321,13 +321,21 @@ export interface PrFeedStore {
 
 const NO_TEXT: ReadonlyMap<string, string> = new Map();
 
+function sameText(text: ReadonlyMap<string, string>, prs: ReadonlyMap<string, PrInfo>): boolean {
+  if (text.size !== prs.size) return false;
+  for (const [key, pr] of prs) if (text.get(key) !== prSearchText(pr)) return false;
+  return true;
+}
+
 export function createPrFeedStore(): PrFeedStore {
   const hosts = new Map<string, HostPrs>();
   const failing = new Set<string>();
   const listeners = new Set<() => void>();
   let crashed = false;
   let merged = new Map<string, PrInfo>();
-  let text: ReadonlyMap<string, string> | null = null;
+  // Kept while the PR numbers stay the same, so CI ticks don't re-run a search.
+  let text: ReadonlyMap<string, string> = NO_TEXT;
+  let textStale = false;
   let status: FeedStatus = { error: null, episode: 0, last: null };
   let dismissed: number | null = null;
 
@@ -338,7 +346,7 @@ export function createPrFeedStore(): PrFeedStore {
     if (prsChanged) {
       merged = new Map();
       for (const host of hosts.values()) for (const [key, pr] of host.prs) merged.set(key, pr);
-      text = null;
+      textStale = true;
     }
     const malformed = [...hosts.values()].some((host) => host.malformed.size > 0);
     const next = nextFeedStatus(
@@ -361,7 +369,9 @@ export function createPrFeedStore(): PrFeedStore {
     pr: (workspaceKey) => (status.error ? null : (merged.get(workspaceKey) ?? null)),
     searchText() {
       if (status.error) return NO_TEXT;
-      text ??= new Map([...merged].map(([key, pr]) => [key, prSearchText(pr)]));
+      if (textStale && !sameText(text, merged))
+        text = new Map([...merged].map(([key, pr]) => [key, prSearchText(pr)]));
+      textStale = false;
       return text;
     },
     status: () => status,

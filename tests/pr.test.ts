@@ -406,6 +406,22 @@ describe("feed store", () => {
     expect(store.pr(K("mac", "w2"))).toBe(before);
   });
 
+  it("keeps the search map's identity until a PR number changes", () => {
+    const store = loaded();
+    const text = store.searchText();
+    const mac = () => store.host("mac");
+    store.setHost("mac", upsertHost(mac(), "mac", withPr({ checksStatus: "pending" }, "w1")));
+    store.setHost("mac", upsertHost(mac(), "mac", withPr({ title: "renamed", isDraft: true }, "w1")));
+    expect(store.searchText()).toBe(text);
+    store.setHost("mac", upsertHost(mac(), "mac", withPr({ number: 413 }, "w1")));
+    const renumbered = store.searchText();
+    expect(renumbered).not.toBe(text);
+    expect(renumbered.get(K("mac", "w1"))).toBe("#413");
+    store.setHost("mac", upsertHost(mac(), "mac", descriptor(null, "w2")));
+    expect(store.searchText()).not.toBe(renumbered);
+    expect(store.searchText().has(K("mac", "w2"))).toBe(false);
+  });
+
   it("notifies only when something changed", () => {
     const store = loaded();
     let calls = 0;
