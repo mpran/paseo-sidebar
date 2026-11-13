@@ -1,7 +1,15 @@
 import type { AgentDetail, QueueFields } from "./entities";
+import { sameValue } from "./equal";
 import { type GitInfo, unpushed } from "./git";
 import type { FeedHealth, PrInfo } from "./pr";
-import { OPEN_PR_PROMPT, checkNames, fixPrompt, needsAnswer, primaryAgent } from "./prompts";
+import {
+  OPEN_PR_PROMPT,
+  agentsByWorkspace,
+  checkNames,
+  fixPrompt,
+  needsAnswer,
+  primaryAgent,
+} from "./prompts";
 import {
   type LinePart,
   type QueueAction,
@@ -14,7 +22,7 @@ import {
   text,
 } from "./queues";
 import type { Indicator } from "./status";
-import type { DiffStat, WorkspaceInfo, WorkspaceKind } from "./tree";
+import type { DiffStat, WorkspaceInfo, WorkspaceKind, WorkspaceNode } from "./tree";
 import {
   type SectionNode,
   type ViewInput,
@@ -132,21 +140,28 @@ function flightWord(workspace: WorkspaceInfo, pr: PrInfo | null): string {
 
 const ANSWER: QueueAction = { id: "answer", label: "Answer", icon: null, kind: "primary" };
 
+/** One `shipSections` pass: the input, and its agents indexed by workspace once. */
+interface Context {
+  input: ShipInput;
+  agentsOf: ReadonlyMap<string, readonly AgentDetail[]>;
+}
+
 /** A prompt action to the primary agent, Answer while one waits, or nothing without an agent. */
 function promptAction(
-  input: ShipInput,
+  context: Context,
   workspace: WorkspaceInfo,
   label: string,
   kind: "primary" | "default",
   prompt: string,
 ): QueueAction | null {
-  const agent = primaryAgent(input.agents, workspace.key, "prompt");
+  const agent = primaryAgent(context.agentsOf.get(workspace.key) ?? [], workspace.key, "prompt");
   if (needsAnswer(workspace.indicator, agent)) return ANSWER;
   if (agent === null) return null;
   return { id: "prompt", label, icon: "Send", kind, prompt, agentKey: agent.key };
 }
 
-function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectionId): QueueRow {
+function shipRow(context: Context, workspace: WorkspaceInfo, section: ShipSectionId): QueueRow {
+  const { input } = context;
   const pr = input.prs.get(workspace.key) ?? null;
   const git = input.health.git ? (input.gits.get(workspace.key) ?? null) : null;
   const name = input.index.projectName.get(workspace.projectKey);
@@ -178,14 +193,14 @@ function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectio
       const reasons = pr ? blockedReasons(pr) : [];
       if (reasons.length > 0) line3 = { text: reasons.join(" · "), tone: "danger" };
       const prompt = pr ? fixPrompt(pr) : null;
-      if (prompt !== null) action = promptAction(input, workspace, "Fix", "primary", prompt);
+      if (prompt !== null) action = promptAction(context, workspace, "Fix", "primary", prompt);
       break;
     }
     case "nopr": {
       const what = unpushed(git).reasons[0] ?? "nothing unpushed";
       const size = sizeGate(diffStat);
       line2 = tail([text(what, null), ...(size ? [size] : [])]);
-      action = promptAction(input, workspace, "Open a PR", "default", OPEN_PR_PROMPT);
+      action = promptAction(context, workspace, "Open a PR", "default", OPEN_PR_PROMPT);
       break;
     }
     case "flight":
@@ -222,14 +237,14 @@ function shipRow(input: ShipInput, workspace: WorkspaceInfo, section: ShipSectio
  * its action from the section it now belongs to, or has none, so it never offers a stale one.
  */
 function heldRow(
-  input: ShipInput,
+  context: Context,
   workspace: WorkspaceInfo,
   section: ShipSectionId,
   current: ShipSectionId | null,
 ): QueueRow {
-  const row = shipRow(input, workspace, section);
+  const row = shipRow(context, workspace, section);
   if (current === section) return row;
-  return { ...row, action: current === null ? null : shipRow(input, workspace, current).action };
+  return { ...row, action: current === null ? null : shipRow(context, workspace, current).action };
 }
 
 export interface ShipResult {
@@ -241,12 +256,19 @@ export interface ShipResult {
 /**
  * Ship's sections, empty ones left out. While the git family is in error No PR yet is hidden and
  * Landed shows no warning or Archive. The held workspace keeps its section and sort value.
+ * Nodes and sections equal to ones in `previous` keep that identity, so unchanged rows don't
+ * re-render.
  */
-export function shipSections(input: ShipInput, hold: QueueHold | null): ShipResult {
+export function shipSections(
+  input: ShipInput,
+  hold: QueueHold | null,
+  previous: ShipResult | null = null,
+): ShipResult {
   if (!input.health.pr) return { sections: [], unavailable: true };
   const workspaces = activeWorkspaces(input);
   const byKey = new Map(workspaces.map((workspace) => [workspace.key, workspace]));
   const held = hold?.mode === "ship" ? hold : null;
+  const context: Context = { input, agentsOf: agentsByWorkspace(input.agents) };
   const buckets = new Map<
     ShipSectionId,
     { workspace: WorkspaceInfo; activity: number | null; current: ShipSectionId | null }[]
@@ -260,18 +282,33 @@ export function shipSections(input: ShipInput, hold: QueueHold | null): ShipResu
     list.push({ workspace, activity: isHeld ? held.activity : lastActivity(workspace), current });
     buckets.set(id, list);
   }
+  const before = new Map<string, SectionNode | WorkspaceNode>();
+  for (const section of previous?.sections ?? []) {
+    before.set(section.key, section);
+    for (const node of section.children) before.set(node.key, node);
+  }
+  // Reused children are the same objects, so a section's comparison stops at them.
+  const reuse = <T extends SectionNode | WorkspaceNode>(next: T): T => {
+    const old = before.get(next.key);
+    return old !== undefined && sameValue(old, next) ? (old as T) : next;
+  };
   const sections: SectionNode[] = [];
   for (const definition of SECTIONS) {
     const list = buckets.get(definition.id);
     if (!list) continue;
     const key = shipSectionKey(definition.id);
     const rows = list.sort(oldestFirst).map(({ workspace, current }) =>
-      workspaceRow(workspace, `${key}/${workspace.key}`, {
-        detail: flatDetail(input, byKey, workspace, "activity"),
-        queue: heldRow(input, workspace, definition.id, current),
-      }),
+      reuse(
+        workspaceRow(workspace, `${key}/${workspace.key}`, {
+          detail: flatDetail(input, byKey, workspace, "activity"),
+          queue: heldRow(context, workspace, definition.id, current),
+        }),
+      ),
     );
-    sections.push(sectionNode(key, definition.label, definition.icon, rows, { tone: definition.tone }));
+    const section = sectionNode(key, definition.label, definition.icon, rows, {
+      tone: definition.tone,
+    });
+    sections.push(reuse(section));
   }
   return { sections, unavailable: false };
 }

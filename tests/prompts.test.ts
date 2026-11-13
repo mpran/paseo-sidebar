@@ -5,6 +5,7 @@ import {
   OPEN_PR_PROMPT,
   RETRY_PROMPT,
   STATUS_PROMPT,
+  agentsByWorkspace,
   checkNames,
   composerTitle,
   fixPrompt,
@@ -112,6 +113,16 @@ const agent = (id: string, fields: Partial<AgentDetail> = {}): AgentDetail => ({
 const W1 = JSON.stringify(["mac", "w1"]);
 const pick = (agents: AgentDetail[], purpose: "retry" | "prompt" = "prompt") =>
   primaryAgent(agents, W1, purpose)?.title ?? null;
+
+describe("agentsByWorkspace", () => {
+  it("groups agents by workspace in their order", () => {
+    const w2 = JSON.stringify(["mac", "w2"]);
+    const agents = [agent("a"), agent("b", { workspaceKey: w2 }), agent("c")];
+    const index = agentsByWorkspace(agents);
+    expect(index.get(W1)?.map((item) => item.title)).toEqual(["a", "c"]);
+    expect(index.get(w2)?.map((item) => item.title)).toEqual(["b"]);
+  });
+});
 
 describe("primaryAgent", () => {
   it("is null without a candidate", () => {

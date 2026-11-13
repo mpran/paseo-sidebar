@@ -45,6 +45,7 @@ import type { QueueAction, QueueHold } from "../shared/queues";
 import { searchTerms, searchTree, withOverrides } from "../shared/search";
 import {
   type ShipInput,
+  type ShipResult,
   captureShipHold,
   shipEmpty,
   shipSearchText,
@@ -273,10 +274,13 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     () => (mode === "open" ? openGroups(viewInput, prefs.groupBy) : null),
     [mode, viewInput, prefs.groupBy],
   );
-  const ship = useMemo(
-    () => (mode === "ship" ? shipSections(shipInput, queueHold) : null),
-    [mode, shipInput, queueHold],
-  );
+  // The last result, so unchanged rows keep their node and their Row doesn't re-render.
+  const lastShip = useRef<ShipResult | null>(null);
+  const ship = useMemo(() => {
+    const result = mode === "ship" ? shipSections(shipInput, queueHold, lastShip.current) : null;
+    lastShip.current = result;
+    return result;
+  }, [mode, shipInput, queueHold]);
   const sections = focus?.sections ?? groups ?? ship?.sections ?? NO_SECTIONS;
   const counts = useMemo(
     () =>
@@ -370,10 +374,15 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     () => (flatOnly ? NO_ROWS : flattenTree(search.tree, visibleExpanded)),
     [flatOnly, search.tree, visibleExpanded],
   );
-  const sectionRows = useMemo(
-    () => (mode === "folders" ? NO_ROWS : flattenSections(sectionSearch.sections, isOpen)),
-    [mode, sectionSearch.sections, isOpen],
-  );
+  const lastSectionRows = useRef<TreeRow[]>(NO_ROWS);
+  const sectionRows = useMemo(() => {
+    const result =
+      mode === "folders"
+        ? NO_ROWS
+        : flattenSections(sectionSearch.sections, isOpen, lastSectionRows.current);
+    lastSectionRows.current = result;
+    return result;
+  }, [mode, sectionSearch.sections, isOpen]);
   const rows = useMemo(() => [...sectionRows, ...treeRows], [sectionRows, treeRows]);
   const nodeRows = useMemo(
     () => rows.filter((row): row is NodeRow => row.kind !== "empty"),

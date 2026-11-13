@@ -817,17 +817,38 @@ export function countsSummary(counts: StatusCounts): string {
 
 /**
  * Section headers at depth 0 and their workspaces below. `isOpen` decides headers and
- * coordinators; a coordinator's workers sit one level deeper with a guide line.
+ * coordinators; a coordinator's workers sit one level deeper with a guide line. A row equal to
+ * one in `previous` (same node, same place) is that same object.
  */
 export function flattenSections(
   sections: readonly SectionNode[],
   isOpen: (key: string) => boolean,
+  previous: readonly TreeRow[] = [],
 ): TreeRow[] {
+  const before = new Map(previous.map((row) => [row.key, row]));
   const rows: TreeRow[] = [];
+  /** The previous row for the key when every field is the same, so its Row doesn't re-render. */
+  const push = (row: TreeRow) => {
+    const old = before.get(row.key);
+    const same =
+      old !== undefined &&
+      old.kind === row.kind &&
+      "node" in old &&
+      "node" in row &&
+      old.node === row.node &&
+      old.depth === row.depth &&
+      old.parentKey === row.parentKey &&
+      old.expandable === row.expandable &&
+      old.expanded === row.expanded &&
+      old.aggregate === row.aggregate &&
+      old.guides.length === row.guides.length &&
+      old.guides.every((guide, index) => guide === row.guides[index]);
+    rows.push(same ? old : row);
+  };
   const visit = (node: WorkspaceNode, depth: number, parentKey: string, guides: number[]) => {
     const expandable = node.workers.length > 0;
     const expanded = expandable && isOpen(node.key);
-    rows.push({
+    push({
       kind: "workspace",
       key: node.key,
       depth,
@@ -843,7 +864,7 @@ export function flattenSections(
   };
   for (const section of sections) {
     const expanded = isOpen(section.key);
-    rows.push({
+    push({
       kind: "section",
       key: section.key,
       depth: 0,

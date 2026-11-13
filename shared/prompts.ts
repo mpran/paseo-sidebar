@@ -45,6 +45,19 @@ function latestFirst(left: number | null, right: number | null): number {
   return (right ?? -Infinity) - (left ?? -Infinity);
 }
 
+/** Agents by workspace ref key, so each row looks at its own agents only. */
+export function agentsByWorkspace(
+  agents: readonly AgentDetail[],
+): ReadonlyMap<string, readonly AgentDetail[]> {
+  const result = new Map<string, AgentDetail[]>();
+  for (const agent of agents) {
+    const list = result.get(agent.workspaceKey);
+    if (list) list.push(agent);
+    else result.set(agent.workspaceKey, [agent]);
+  }
+  return result;
+}
+
 /**
  * The agent a workspace's prompt goes to: a visible, open agent of the workspace. Retry prefers
  * the one that stopped with an error; then one that wants attention; then any. Ties go to the

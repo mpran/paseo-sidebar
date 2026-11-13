@@ -37,6 +37,18 @@ describe("flattenSections", () => {
     ]);
   });
 
+  it("reuses the previous row objects whose node and place are unchanged", () => {
+    const sections = focusSections(world, null).sections;
+    const first = flattenSections(sections, () => true);
+    const again = flattenSections(sections, () => true, first);
+    expect(again.every((row, index) => row === first[index])).toBe(true);
+    const collapsed = flattenSections(sections, (rowKey) => rowKey !== "section:focus:needs", first);
+    const header = collapsed.find((row) => row.key === "section:focus:needs");
+    expect(header).not.toBe(first.find((row) => row.key === "section:focus:needs"));
+    const other = collapsed.find((row) => row.key === "section:focus:review");
+    expect(other).toBe(first.find((row) => row.key === "section:focus:review"));
+  });
+
   it("hides the rows of a collapsed header", () => {
     const rows = flattenSections(folderGroups, (rowKey) => rowKey !== wn);
     expect(rows.filter((row) => row.parentKey === wn)).toEqual([]);

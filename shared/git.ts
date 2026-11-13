@@ -6,9 +6,9 @@ import { z } from "zod";
 export interface GitRuntime {
   /** Null when the descriptor doesn't say. */
   dirty: boolean | null;
-  /** Commits not on the branch's upstream; null without an upstream or when the descriptor doesn't say. */
+  /** Commits not on the branch's upstream; null without an upstream or when unknown. */
   ahead: number | null;
-  /** Commits ahead of the base branch (`aheadBehind.ahead`); null when the descriptor doesn't say. */
+  /** Commits ahead of the base branch (`aheadBehind.ahead`); null when unknown. */
   aheadOfBase: number | null;
 }
 
@@ -119,6 +119,7 @@ export function unpushed(git: GitInfo | null): Unpushed {
   const reasons: string[] = [];
   if (runtime.dirty === true) reasons.push("uncommitted changes");
   const ahead = runtime.ahead ?? runtime.aheadOfBase;
-  if (ahead !== null && ahead > 0) reasons.push(`${ahead} commit${ahead === 1 ? "" : "s"} not pushed`);
+  if (ahead !== null && ahead > 0)
+    reasons.push(`${ahead} commit${ahead === 1 ? "" : "s"} not pushed`);
   return { reasons, unknown: runtime.dirty === null || ahead === null };
 }

@@ -581,6 +581,41 @@ describe("shipStrip and search", () => {
   });
 });
 
+describe("Ship node identity", () => {
+  it("reuses a row's node, and its section's, when nothing the row shows changed", () => {
+    const build = (bTitle: string) =>
+      shipInput(
+        [ws("a", "brain", { title: "A" }), ws("b", "brain", { title: bTitle }), ws("c", "brain", { title: "C" })],
+        { prs: { a: pr(), b: pr(), c: pr({ review: "approved" }) } },
+        { agents: [agent("a1", "a")] },
+      );
+    const first = shipSections(build("B"), null);
+    // Rebuilt inputs with equal values, as a feed tick or an unrelated workspace change gives.
+    const same = shipSections(build("B"), null, first);
+    expect(same.sections[0]).toBe(first.sections[0]);
+    expect(same.sections[1]).toBe(first.sections[1]);
+    const renamed = shipSections(build("B2"), null, first);
+    const review = find(renamed.sections, "review");
+    const before = find(first.sections, "review");
+    expect(review).not.toBe(before);
+    expect(review?.children[0]).toBe(before?.children[0]);
+    expect(review?.children[1]).not.toBe(before?.children[1]);
+    expect(review?.children[1]?.title).toBe("B2");
+    expect(find(renamed.sections, "merge")).toBe(find(first.sections, "merge"));
+  });
+
+  it("builds a fresh node when the row's PR, git or agent changes", () => {
+    const workspaces = [ws("a", "brain", { title: "A" })];
+    const blocked = (failing: string[], agents: AgentDetail[]) =>
+      shipInput(workspaces, { prs: { a: pr({ ci: ci("failed", 0, 1), failing }) } }, { agents });
+    const first = shipSections(blocked(["lint"], [agent("a1", "a")]), null);
+    const node = (result: ReturnType<typeof shipSections>) => find(result.sections, "blocked")?.children[0];
+    expect(node(shipSections(blocked(["lint"], [agent("a1", "a")]), null, first))).toBe(node(first));
+    expect(node(shipSections(blocked(["test"], [agent("a1", "a")]), null, first))).not.toBe(node(first));
+    expect(node(shipSections(blocked(["lint"], [agent("a2", "a")]), null, first))).not.toBe(node(first));
+  });
+});
+
 describe("Ship search end to end", () => {
   it("finds a row by a failing check name, with the strip counting only what matches", () => {
     const workspaces = [ws("a", "brain", { title: "Rates" }), ws("b", "brain", { title: "Labels" })];
