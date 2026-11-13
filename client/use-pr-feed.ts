@@ -75,6 +75,20 @@ export function useFeedData(
   return { prs, gits, health };
 }
 
+/**
+ * Every online host's feed has had a full load, so an empty queue means empty and not "not
+ * loaded yet". Always true while `enabled` is false.
+ */
+export function useFeedLoaded(store: PrFeedStore, enabled: boolean): boolean {
+  const online = useHosts()
+    .filter((host) => host.status === "online")
+    .map((host) => host.serverId);
+  return useSyncExternalStore(
+    store.subscribe,
+    () => !enabled || online.every((serverId) => store.loaded(serverId)),
+  );
+}
+
 /** PR numbers for search, off while the query is empty so PR updates don't re-render the view. */
 export function usePrSearchText(
   store: PrFeedStore,

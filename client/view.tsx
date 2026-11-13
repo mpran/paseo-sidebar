@@ -102,6 +102,7 @@ import {
   useFeedBar,
   useFeedBarFor,
   useFeedData,
+  useFeedLoaded,
   usePrFrom,
   usePrSearchText,
 } from "./use-pr-feed";
@@ -226,6 +227,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   // ---------------------------------------------------------------- queue data
 
   const feed = useFeedData(prStore, mode === "ship");
+  const feedLoaded = useFeedLoaded(prStore, mode === "ship");
   const agentDetails = useAgentDetails(mode === "ship");
   const queueFields = useQueueFields(mode === "ship");
   const shipInput = useMemo<ShipInput>(
@@ -1475,7 +1477,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   if (edit?.kind === "new" && edit.parentId === null && !flatOnly)
     renderedRows.push(newFolderRow(0));
   for (const row of treeRows) renderRow(row);
-  if (ship && rows.length === 0) {
+  // Until every online host's feed has loaded once, an empty Ship would be a false empty state.
+  if (ship && !ship.unavailable && !feedLoaded)
+    renderedRows.push(<EmptyRow key="loading" depth={0} label="Loading…" theme={theme} />);
+  else if (ship && rows.length === 0) {
     const empty = shipEmpty({ unavailable: ship.unavailable, searching });
     renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
   } else if (searching && rows.length === 0)
