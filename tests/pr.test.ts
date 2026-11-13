@@ -1,0 +1,341 @@
+import { describe, expect, it } from "vitest";
+import {
+  type HostPrs,
+  type PrInfo,
+  EMPTY_HOST,
+  MERGED_COLORS,
+  applyUpdate,
+  ciTooltip,
+  feedError,
+  nextFeedStatus,
+  parsePr,
+  prAccessibility,
+  prColor,
+  prGlyph,
+  prNumberMatches,
+  prSearchText,
+  prTooltip,
+  retryDelay,
+  snapshotHost,
+  upsertHost,
+} from "../shared/pr";
+
+const pullRequest = (fields: Record<string, unknown> = {}) => ({
+  number: 412,
+  url: "https://github.com/mpran/docksnap/pull/412",
+  title: "WN-143: carrier rate import",
+  state: "open",
+  baseRefName: "main",
+  headRefName: "wn-143",
+  isMerged: false,
+  isDraft: false,
+  ...fields,
+});
+
+const descriptor = (githubRuntime: unknown, id = "w1") => ({
+  id,
+  projectId: "p1",
+  name: id,
+  status: "done",
+  githubRuntime,
+});
+
+const withPr = (fields: Record<string, unknown> = {}, id = "w1") =>
+  descriptor({ featuresEnabled: true, pullRequest: pullRequest(fields) }, id);
+
+function ok(input: unknown): PrInfo {
+  const result = parsePr(input);
+  if (result.kind !== "ok") throw new Error(`expected ok, got ${JSON.stringify(result)}`);
+  return result.pr;
+}
+
+const check = (status: string) => ({ name: status, status, url: null });
+
+describe("parsePr", () => {
+  it("is none without githubRuntime", () => {
+    expect(parsePr({ id: "w1" })).toEqual({ kind: "none" });
+    expect(parsePr(descriptor(null))).toEqual({ kind: "none" });
+  });
+
+  it("is none with a null or absent pullRequest", () => {
+    expect(parsePr(descriptor({ pullRequest: null }))).toEqual({ kind: "none" });
+    expect(parsePr(descriptor({ featuresEnabled: false }))).toEqual({ kind: "none" });
+  });
+
+  it("reads an open pull request", () => {
+    expect(ok(withPr())).toEqual({
+      number: 412,
+      url: "https://github.com/mpran/docksnap/pull/412",
+      title: "WN-143: carrier rate import",
+      state: "open",
+      ci: null,
+    });
+  });
+
+  it("maps draft, merged and closed", () => {
+    expect(ok(withPr({ isDraft: true })).state).toBe("draft");
+    expect(ok(withPr({ isMerged: true, state: "closed" })).state).toBe("merged");
+    expect(ok(withPr({ state: "merged" })).state).toBe("merged");
+    expect(ok(withPr({ state: "closed" })).state).toBe("closed");
+    // A draft that was merged or closed is no longer a draft.
+    expect(ok(withPr({ state: "closed", isDraft: true })).state).toBe("closed");
+    expect(ok(withPr({ isMerged: true, isDraft: true })).state).toBe("merged");
+  });
+
+  it("parses the number from GitHub, Gitea and GitLab URLs", () => {
+    const from = (url: string) => ok(withPr({ url, number: undefined })).number;
+    expect(from("https://github.com/o/r/pull/12")).toBe(12);
+    expect(from("https://gitea.example.com/o/r/pulls/34")).toBe(34);
+    expect(from("https://gitlab.com/g/sub/r/-/merge_requests/56")).toBe(56);
+    expect(from("https://github.com/o/r/pull/78/files?w=1#diff")).toBe(78);
+  });
+
+  it("prefers the number field when present", () => {
+    expect(ok(withPr({ number: 9, url: "https://github.com/o/r/pull/412" })).number).toBe(9);
+  });
+
+  it("is none when the URL carries no pull request number", () => {
+    expect(parsePr(withPr({ url: "https://github.com/o/r/compare/main" }))).toEqual({
+      kind: "none",
+    });
+    expect(parsePr(withPr({ url: "not a url" }))).toEqual({ kind: "none" });
+  });
+
+  it("is malformed when a used field has the wrong type", () => {
+    expect(parsePr(withPr({ state: 3 })).kind).toBe("malformed");
+    expect(parsePr(withPr({ checks: "none" })).kind).toBe("malformed");
+    expect(parsePr(withPr({ url: undefined })).kind).toBe("malformed");
+    expect(parsePr(descriptor("github"))).toMatchObject({ kind: "malformed" });
+    expect(parsePr(descriptor({ pullRequest: "412" })).kind).toBe("malformed");
+  });
+
+  it("gives a reason when malformed", () => {
+    const result = parsePr(withPr({ state: 3 }));
+    expect(result.kind === "malformed" && result.reason.length > 0).toBe(true);
+  });
+
+  it("is malformed when the descriptor isn't an object", () => {
+    expect(parsePr(null).kind).toBe("malformed");
+    expect(parsePr("w1").kind).toBe("malformed");
+  });
+
+  it("allows unknown extra fields", () => {
+    const input = {
+      ...descriptor({
+        featuresEnabled: true,
+        refreshedAt: null,
+        somethingNew: { nested: true },
+        pullRequest: pullRequest({ mergeable: "WHATEVER", github: { anything: 1 }, futureField: [1] }),
+      }),
+      forgeRuntime: {},
+    };
+    expect(ok(input).number).toBe(412);
+  });
+});
+
+describe("CI summary", () => {
+  const ci = (fields: Record<string, unknown>) => ok(withPr(fields)).ci;
+
+  it("fails when any check fails", () => {
+    expect(ci({ checks: [check("success"), check("failure"), check("pending")] })).toEqual({
+      state: "failed",
+      counts: { passing: 1, failing: 1, running: 1 },
+    });
+  });
+
+  it("passes when every check is terminal", () => {
+    expect(ci({ checks: [check("success"), check("skipped"), check("cancelled")] })).toEqual({
+      state: "passed",
+      counts: { passing: 1, failing: 0, running: 0 },
+    });
+  });
+
+  it("runs while some checks are pending", () => {
+    expect(ci({ checks: [check("success"), check("success"), check("pending")] })).toEqual({
+      state: "running",
+      counts: { passing: 2, failing: 0, running: 1 },
+    });
+  });
+
+  it("treats an unknown check status as pending, as Paseo does", () => {
+    expect(ci({ checks: [check("queued")] })).toEqual({
+      state: "running",
+      counts: { passing: 0, failing: 0, running: 1 },
+    });
+  });
+
+  it("falls back to checksStatus without counts", () => {
+    expect(ci({ checksStatus: "success" })).toEqual({ state: "passed", counts: null });
+    expect(ci({ checksStatus: "failure" })).toEqual({ state: "failed", counts: null });
+    expect(ci({ checksStatus: "pending", checks: [] })).toEqual({ state: "running", counts: null });
+  });
+
+  it("is null for none or absent", () => {
+    expect(ci({ checksStatus: "none" })).toBeNull();
+    expect(ci({})).toBeNull();
+  });
+});
+
+describe("text", () => {
+  const pr = (fields: Partial<PrInfo> = {}): PrInfo => ({
+    number: 412,
+    url: "https://github.com/o/r/pull/412",
+    title: "Carrier rate import",
+    state: "draft",
+    ci: null,
+    ...fields,
+  });
+
+  it("titles the badge with number, state and PR title", () => {
+    expect(prTooltip(pr())).toBe("#412 · Draft\nCarrier rate import");
+    expect(prTooltip(pr({ state: "open" }))).toBe("#412 · Open\nCarrier rate import");
+  });
+
+  it("lists non-zero CI counts, failing then running then passing", () => {
+    expect(
+      ciTooltip({ state: "failed", counts: { passing: 2, failing: 1, running: 0 } }),
+    ).toBe("1 failing, 2 passing");
+    expect(
+      ciTooltip({ state: "running", counts: { passing: 2, failing: 0, running: 1 } }),
+    ).toBe("1 running, 2 passing");
+  });
+
+  it("names the checks when only one kind is present", () => {
+    expect(ciTooltip({ state: "passed", counts: { passing: 3, failing: 0, running: 0 } })).toBe(
+      "3 checks passing",
+    );
+    expect(ciTooltip({ state: "failed", counts: { passing: 0, failing: 1, running: 0 } })).toBe(
+      "1 check failing",
+    );
+  });
+
+  it("falls back to a state sentence without counts", () => {
+    expect(ciTooltip({ state: "passed", counts: null })).toBe("Checks passing");
+    expect(ciTooltip({ state: "failed", counts: null })).toBe("Checks failing");
+    expect(ciTooltip({ state: "running", counts: null })).toBe("Checks running");
+    // Every check skipped: terminal, nothing counted.
+    expect(ciTooltip({ state: "passed", counts: { passing: 0, failing: 0, running: 0 } })).toBe(
+      "Checks passing",
+    );
+  });
+
+  it("extends the row's accessible label", () => {
+    expect(prAccessibility(pr())).toBe(", pull request 412 draft");
+    expect(
+      prAccessibility(
+        pr({ state: "open", ci: { state: "passed", counts: { passing: 3, failing: 0, running: 0 } } }),
+      ),
+    ).toBe(", pull request 412 open, 3 checks passing");
+  });
+
+  it("searches by #N, so #412 and 412 both match", () => {
+    expect(prSearchText(pr())).toBe("#412");
+    expect(prNumberMatches(pr(), ["#412"])).toBe(true);
+    expect(prNumberMatches(pr(), ["412"])).toBe(true);
+    expect(prNumberMatches(pr(), ["docksnap", "41"])).toBe(true);
+    expect(prNumberMatches(pr(), ["docksnap"])).toBe(false);
+    expect(prNumberMatches(pr(), [])).toBe(false);
+  });
+});
+
+describe("glyphs and colours", () => {
+  const dark = {
+    surface0: "#181B1A",
+    foregroundMuted: "#999",
+    statusSuccess: "#0f0",
+    statusDanger: "#f00",
+  };
+  const light = { ...dark, surface0: "#ffffff" };
+
+  it("maps each state to Paseo's glyph", () => {
+    expect(prGlyph("open")).toBe("GitPullRequest");
+    expect(prGlyph("draft")).toBe("GitPullRequestDraft");
+    expect(prGlyph("merged")).toBe("GitMerge");
+    expect(prGlyph("closed")).toBe("GitPullRequestClosed");
+  });
+
+  it("colours merged by theme brightness", () => {
+    expect(prColor("merged", dark)).toBe(MERGED_COLORS.dark);
+    expect(prColor("merged", light)).toBe(MERGED_COLORS.light);
+    expect(MERGED_COLORS).toEqual({ dark: "#a890d5", light: "#7347af" });
+    expect(prColor("open", dark)).toBe("#0f0");
+    expect(prColor("draft", dark)).toBe("#999");
+    expect(prColor("closed", dark)).toBe("#f00");
+  });
+});
+
+describe("host feed", () => {
+  const K = (id: string) => JSON.stringify(["mac", id]);
+
+  it("keys entries by workspace ref key and records malformed workspaces", () => {
+    const host = snapshotHost("mac", [
+      withPr({}, "w1"),
+      descriptor(null, "w2"),
+      withPr({ state: 3 }, "w3"),
+    ]);
+    expect([...host.prs.keys()]).toEqual([K("w1")]);
+    expect([...host.malformed]).toEqual([K("w3")]);
+  });
+
+  it("counts a descriptor without an id as malformed", () => {
+    expect(snapshotHost("mac", [{ githubRuntime: null }]).malformed.size).toBe(1);
+  });
+
+  it("clears a malformed mark once the workspace parses", () => {
+    const host = snapshotHost("mac", [withPr({ state: 3 }, "w1")]);
+    const fixed = upsertHost(host, "mac", withPr({}, "w1"));
+    expect(fixed.malformed.size).toBe(0);
+    expect(fixed.prs.get(K("w1"))?.number).toBe(412);
+  });
+
+  it("keeps an unchanged entry's identity, so its row doesn't re-render", () => {
+    const host = snapshotHost("mac", [withPr({}, "w1")]);
+    const again = upsertHost(host, "mac", withPr({}, "w1"));
+    expect(again).toBe(host);
+    const changed = upsertHost(host, "mac", withPr({ isDraft: true }, "w1"));
+    expect(changed.prs.get(K("w1"))?.state).toBe("draft");
+  });
+
+  it("applies upsert and remove updates", () => {
+    let host: HostPrs = EMPTY_HOST;
+    host = applyUpdate(host, "mac", { kind: "upsert", workspace: withPr({}, "w1") });
+    expect(host.prs.has(K("w1"))).toBe(true);
+    host = applyUpdate(host, "mac", { kind: "upsert", workspace: descriptor(null, "w1") });
+    expect(host.prs.has(K("w1"))).toBe(false);
+    host = applyUpdate(host, "mac", { kind: "upsert", workspace: withPr({ url: 1 }, "w2") });
+    expect(host.malformed.has(K("w2"))).toBe(true);
+    host = applyUpdate(host, "mac", { kind: "remove", id: "w2" });
+    expect(host.malformed.size).toBe(0);
+  });
+
+  it("ignores updates it doesn't know", () => {
+    const host = snapshotHost("mac", [withPr({}, "w1")]);
+    expect(applyUpdate(host, "mac", { kind: "rename" })).toBe(host);
+    expect(applyUpdate(host, "mac", null)).toBe(host);
+  });
+});
+
+describe("feed status", () => {
+  it("prefers schema changed over connection lost", () => {
+    expect(feedError({ malformed: true, failing: true })).toBe("schema");
+    expect(feedError({ malformed: false, failing: true })).toBe("connection");
+    expect(feedError({ malformed: false, failing: false })).toBeNull();
+  });
+
+  it("starts a new episode whenever the error changes", () => {
+    const start = { error: null, episode: 0 };
+    expect(nextFeedStatus(start, null)).toBe(start);
+    const failed = nextFeedStatus(start, "connection");
+    expect(failed).toEqual({ error: "connection", episode: 1 });
+    expect(nextFeedStatus(failed, "connection")).toBe(failed);
+    const recovered = nextFeedStatus(failed, null);
+    expect(nextFeedStatus(recovered, "connection").episode).toBe(3);
+    expect(nextFeedStatus(failed, "schema")).toEqual({ error: "schema", episode: 2 });
+  });
+
+  it("backs off from 2 s doubling to 60 s", () => {
+    expect([0, 1, 2, 3, 4, 5, 6, 20].map(retryDelay)).toEqual([
+      2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000,
+    ]);
+  });
+});

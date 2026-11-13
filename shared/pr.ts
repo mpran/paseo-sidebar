@@ -1,0 +1,380 @@
+import { z } from "zod";
+import { contains } from "./search";
+import { isLightSurface } from "./status";
+
+// Pull request and CI status from Paseo's raw workspace descriptor (`githubRuntime`). The field
+// sits outside the sidebar-view contract, so every read goes through this guarded parser.
+
+export type PrState = "open" | "draft" | "merged" | "closed";
+export type CiState = "passed" | "failed" | "running";
+
+export interface CiCounts {
+  passing: number;
+  failing: number;
+  running: number;
+}
+
+export interface CiSummary {
+  state: CiState;
+  /** Null when only Paseo's `checksStatus` summary is known. */
+  counts: CiCounts | null;
+}
+
+export interface PrInfo {
+  number: number;
+  url: string;
+  title: string;
+  state: PrState;
+  ci: CiSummary | null;
+}
+
+export type PrParse =
+  | { kind: "ok"; pr: PrInfo }
+  | { kind: "none" }
+  | { kind: "malformed"; reason: string };
+
+// The fields we use from Paseo's WorkspaceGitHubRuntimePayloadSchema. Unknown extra fields pass.
+const pullRequestSchema = z.object({
+  number: z.number().nullish(),
+  url: z.string(),
+  title: z.string(),
+  state: z.string(),
+  isMerged: z.boolean(),
+  isDraft: z.boolean().nullish(),
+  checks: z.array(z.object({ status: z.string() })).nullish(),
+  checksStatus: z.enum(["none", "pending", "success", "failure"]).nullish(),
+});
+const runtimeSchema = z.object({ pullRequest: pullRequestSchema.nullish() }).nullish();
+
+type PullRequest = z.infer<typeof pullRequestSchema>;
+
+/** `/pull/N` (GitHub), `/pulls/N` (Gitea, Forgejo), `/-/merge_requests/N` (GitLab), as Paseo reads it. */
+function urlNumber(url: string): number | null {
+  const path = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*([^?#]*)/i.exec(url.trim())?.[1];
+  if (path === undefined) return null;
+  const match = /\/(?:pull|pulls|merge_requests)\/(\d+)(?:\/|$)/.exec(path);
+  if (!match) return null;
+  const number = Number.parseInt(match[1] as string, 10);
+  return Number.isFinite(number) ? number : null;
+}
+
+function prState(pr: PullRequest): PrState {
+  if (pr.isMerged || pr.state === "merged") return "merged";
+  if (pr.state === "open") return pr.isDraft ? "draft" : "open";
+  return "closed";
+}
+
+/** Paseo's selectCheckSummary: checks when there are any, else the checksStatus summary. */
+function ciSummary(pr: PullRequest): CiSummary | null {
+  const checks = pr.checks ?? [];
+  if (checks.length > 0) {
+    const counts: CiCounts = { passing: 0, failing: 0, running: 0 };
+    for (const check of checks) {
+      if (check.status === "success") counts.passing += 1;
+      else if (check.status === "failure") counts.failing += 1;
+      // Skipped and cancelled are terminal and counted nowhere; anything unknown is pending.
+      else if (check.status !== "skipped" && check.status !== "cancelled") counts.running += 1;
+    }
+    const state: CiState =
+      counts.failing > 0 ? "failed" : counts.running === 0 ? "passed" : "running";
+    return { state, counts };
+  }
+  switch (pr.checksStatus) {
+    case "success":
+      return { state: "passed", counts: null };
+    case "failure":
+      return { state: "failed", counts: null };
+    case "pending":
+      return { state: "running", counts: null };
+    default:
+      return null;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function parsePr(descriptor: unknown): PrParse {
+  if (!isRecord(descriptor)) return { kind: "malformed", reason: "workspace is not an object" };
+  const parsed = runtimeSchema.safeParse(descriptor.githubRuntime);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const path = ["githubRuntime", ...(issue?.path ?? [])].join(".");
+    return { kind: "malformed", reason: `${path}: ${issue?.message ?? "invalid"}` };
+  }
+  const pr = parsed.data?.pullRequest;
+  if (!pr) return { kind: "none" };
+  const fromUrl = urlNumber(pr.url);
+  if (fromUrl === null) return { kind: "none" };
+  return {
+    kind: "ok",
+    pr: {
+      number: pr.number ?? fromUrl,
+      url: pr.url,
+      title: pr.title,
+      state: prState(pr),
+      ci: ciSummary(pr),
+    },
+  };
+}
+
+function sameCi(left: CiSummary | null, right: CiSummary | null): boolean {
+  if (left === null || right === null) return left === right;
+  if (left.state !== right.state) return false;
+  if (left.counts === null || right.counts === null) return left.counts === right.counts;
+  return (
+    left.counts.passing === right.counts.passing &&
+    left.counts.failing === right.counts.failing &&
+    left.counts.running === right.counts.running
+  );
+}
+
+export function samePr(left: PrInfo, right: PrInfo): boolean {
+  return (
+    left.number === right.number &&
+    left.url === right.url &&
+    left.title === right.title &&
+    left.state === right.state &&
+    sameCi(left.ci, right.ci)
+  );
+}
+
+// ------------------------------------------------------------------ per-host feed state
+
+/** One host's PRs by workspace ref key, and the workspaces whose PR field didn't parse. */
+export interface HostPrs {
+  prs: ReadonlyMap<string, PrInfo>;
+  malformed: ReadonlySet<string>;
+}
+
+export const EMPTY_HOST: HostPrs = { prs: new Map(), malformed: new Set() };
+
+/**
+ * The workspace ref key, `JSON.stringify([hostId, id])`, the same key the sidebar refs carry,
+ * and the parse. A descriptor without an id is malformed under one shared key per host.
+ */
+function entry(serverId: string, descriptor: unknown): { key: string; result: PrParse } {
+  const id = isRecord(descriptor) && typeof descriptor.id === "string" ? descriptor.id : null;
+  return {
+    key: JSON.stringify([serverId, id]),
+    result: id === null ? { kind: "malformed", reason: "workspace has no id" } : parsePr(descriptor),
+  };
+}
+
+interface Draft {
+  prs: Map<string, PrInfo>;
+  malformed: Set<string>;
+}
+
+function put(draft: Draft, key: string, result: PrParse, previous: HostPrs): void {
+  draft.prs.delete(key);
+  draft.malformed.delete(key);
+  if (result.kind === "malformed") draft.malformed.add(key);
+  else if (result.kind === "ok") {
+    const old = previous.prs.get(key);
+    draft.prs.set(key, old && samePr(old, result.pr) ? old : result.pr);
+  }
+}
+
+/** A host's state from a full list. Entries equal to `previous` keep their identity. */
+export function snapshotHost(
+  serverId: string,
+  descriptors: readonly unknown[],
+  previous: HostPrs = EMPTY_HOST,
+): HostPrs {
+  const draft: Draft = { prs: new Map(), malformed: new Set() };
+  for (const descriptor of descriptors) {
+    const { key, result } = entry(serverId, descriptor);
+    put(draft, key, result, previous);
+  }
+  return draft;
+}
+
+/** One added or changed workspace. Returns `host` itself when nothing it shows changed. */
+export function upsertHost(host: HostPrs, serverId: string, descriptor: unknown): HostPrs {
+  const { key, result } = entry(serverId, descriptor);
+  const old = host.prs.get(key);
+  const wasMalformed = host.malformed.has(key);
+  if (result.kind === "ok" && old && !wasMalformed && samePr(old, result.pr)) return host;
+  if (result.kind === "none" && !old && !wasMalformed) return host;
+  if (result.kind === "malformed" && wasMalformed) return host;
+  const draft: Draft = { prs: new Map(host.prs), malformed: new Set(host.malformed) };
+  put(draft, key, result, host);
+  return draft;
+}
+
+export function removeFromHost(host: HostPrs, serverId: string, id: string): HostPrs {
+  const key = JSON.stringify([serverId, id]);
+  if (!host.prs.has(key) && !host.malformed.has(key)) return host;
+  const prs = new Map(host.prs);
+  const malformed = new Set(host.malformed);
+  prs.delete(key);
+  malformed.delete(key);
+  return { prs, malformed };
+}
+
+/** The workspace id a `workspace_update` payload is about, or null. */
+export function updateWorkspaceId(update: unknown): string | null {
+  if (!isRecord(update)) return null;
+  if (update.kind === "remove") return typeof update.id === "string" ? update.id : null;
+  if (update.kind === "upsert" && isRecord(update.workspace))
+    return typeof update.workspace.id === "string" ? update.workspace.id : null;
+  return null;
+}
+
+/** Applies a `workspace_update` payload. Kinds it doesn't know leave the host unchanged. */
+export function applyUpdate(host: HostPrs, serverId: string, update: unknown): HostPrs {
+  if (!isRecord(update)) return host;
+  if (update.kind === "upsert") return upsertHost(host, serverId, update.workspace);
+  if (update.kind === "remove" && typeof update.id === "string")
+    return removeFromHost(host, serverId, update.id);
+  return host;
+}
+
+// ------------------------------------------------------------------ feed errors
+
+export type FeedErrorKind = "schema" | "connection";
+
+export const FEED_MESSAGES: Record<FeedErrorKind, string> = {
+  schema: "PR and CI status unavailable: Paseo’s workspace data changed. Folders still work.",
+  connection:
+    "PR and CI status unavailable: lost the connection to Paseo’s workspace data. Folders still work.",
+};
+
+/** Schema changed wins over connection lost. */
+export function feedError(input: { malformed: boolean; failing: boolean }): FeedErrorKind | null {
+  if (input.malformed) return "schema";
+  return input.failing ? "connection" : null;
+}
+
+/** The feed's error, numbered so a dismissed bar returns once the error changes. */
+export interface FeedStatus {
+  error: FeedErrorKind | null;
+  episode: number;
+}
+
+export function nextFeedStatus(previous: FeedStatus, error: FeedErrorKind | null): FeedStatus {
+  return previous.error === error ? previous : { error, episode: previous.episode + 1 };
+}
+
+const RETRY_FIRST_MS = 2000;
+const RETRY_MAX_MS = 60_000;
+
+/** Wait before retry number `attempt` (from 0): 2 s doubling to 60 s. */
+export function retryDelay(attempt: number): number {
+  return Math.min(RETRY_FIRST_MS * 2 ** Math.min(attempt, 16), RETRY_MAX_MS);
+}
+
+// ------------------------------------------------------------------ display text
+
+const STATE_LABELS: Record<PrState, string> = {
+  open: "Open",
+  draft: "Draft",
+  merged: "Merged",
+  closed: "Closed",
+};
+
+export function prStateLabel(state: PrState): string {
+  return STATE_LABELS[state];
+}
+
+/** The muted word after `#N`; open says nothing. */
+export function prStateWord(state: PrState): string | null {
+  return state === "open" ? null : state;
+}
+
+export function prTooltip(pr: PrInfo): string {
+  return `#${pr.number} · ${STATE_LABELS[pr.state]}\n${pr.title}`;
+}
+
+const CI_FALLBACK: Record<CiState, string> = {
+  passed: "Checks passing",
+  failed: "Checks failing",
+  running: "Checks running",
+};
+
+/** "1 failing, 2 passing", or "3 checks passing" when only one kind is present. */
+export function ciTooltip(ci: CiSummary): string {
+  if (!ci.counts) return CI_FALLBACK[ci.state];
+  const parts = (
+    [
+      [ci.counts.failing, "failing"],
+      [ci.counts.running, "running"],
+      [ci.counts.passing, "passing"],
+    ] as const
+  ).filter(([count]) => count > 0);
+  if (parts.length === 0) return CI_FALLBACK[ci.state];
+  if (parts.length === 1) {
+    const [count, word] = parts[0] as readonly [number, string];
+    return `${count} check${count === 1 ? "" : "s"} ${word}`;
+  }
+  return parts.map(([count, word]) => `${count} ${word}`).join(", ");
+}
+
+/** Appended to a workspace row's accessible label. */
+export function prAccessibility(pr: PrInfo): string {
+  const ci = pr.ci ? `, ${ciTooltip(pr.ci)}` : "";
+  return `, pull request ${pr.number} ${STATE_LABELS[pr.state].toLowerCase()}${ci}`;
+}
+
+/** What search matches a PR by: `#N`, so `#412` and `412` both find it. */
+export function prSearchText(pr: PrInfo): string {
+  return `#${pr.number}`;
+}
+
+/** Whether any search term matches the PR number; Compact shows `#N` only then. */
+export function prNumberMatches(pr: PrInfo, terms: readonly string[]): boolean {
+  const text = prSearchText(pr);
+  return terms.some((term) => contains(text, term));
+}
+
+// ------------------------------------------------------------------ glyphs and colours
+
+/** Paseo's merged colour; PluginTheme has no token for it, the same as the status dots. */
+export const MERGED_COLORS = { dark: "#a890d5", light: "#7347af" } as const;
+
+const PR_GLYPHS: Record<PrState, string> = {
+  open: "GitPullRequest",
+  draft: "GitPullRequestDraft",
+  merged: "GitMerge",
+  closed: "GitPullRequestClosed",
+};
+
+export function prGlyph(state: PrState): string {
+  return PR_GLYPHS[state];
+}
+
+export function prColor(
+  state: PrState,
+  colors: { surface0: string; foregroundMuted: string; statusSuccess: string; statusDanger: string },
+): string {
+  switch (state) {
+    case "open":
+      return colors.statusSuccess;
+    case "draft":
+      return colors.foregroundMuted;
+    case "merged":
+      return isLightSurface(colors.surface0) ? MERGED_COLORS.light : MERGED_COLORS.dark;
+    case "closed":
+      return colors.statusDanger;
+  }
+}
+
+const CI_GLYPHS: Record<CiState, string> = {
+  passed: "CircleCheck",
+  failed: "CircleX",
+  running: "CircleDashed",
+};
+
+export function ciGlyph(state: CiState): string {
+  return CI_GLYPHS[state];
+}
+
+export function ciColor(
+  state: CiState,
+  colors: { statusSuccess: string; statusDanger: string; statusWarning: string },
+): string {
+  if (state === "passed") return colors.statusSuccess;
+  return state === "failed" ? colors.statusDanger : colors.statusWarning;
+}
