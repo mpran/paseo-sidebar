@@ -680,7 +680,8 @@ function keptFor(input: RunsInput, workspace: WorkspaceInfo): "pinned" | "work" 
  */
 export function runArchivePlan(run: Run, input: RunsInput): RunArchivePlan | null {
   const rootKey = run.root.key;
-  if (!feedReady(rootKey, input) || !liveFinished(run)) return null;
+  if (!liveFinished(run) || ![run.root, ...run.members].every((workspace) => feedReady(workspace.key, input)))
+    return null;
   const ordered = treeOrder(run, (workers) => sortWorkers(workers, livePlacement));
   const archive = new Set<string>();
   const keptWork: string[] = [];
@@ -710,29 +711,39 @@ export function runArchivePlan(run: Run, input: RunsInput): RunArchivePlan | nul
   };
 }
 
+/** The listed workspaces below `rootKey`, at any depth. */
+function membersOf(
+  rootKey: string,
+  workspaces: readonly WorkspaceInfo[],
+  coordinators: ReadonlyMap<string, string>,
+): WorkspaceInfo[] {
+  return workspaces.filter((workspace) => {
+    const seen = new Set<string>([workspace.key]);
+    let above = coordinators.get(workspace.key);
+    while (above !== undefined && above !== rootKey && !seen.has(above)) {
+      seen.add(above);
+      above = coordinators.get(above);
+    }
+    return above === rootKey;
+  });
+}
+
 /**
  * One Archive run target at its turn, on current data: the run is still finished (listed, done,
- * no worker in it busy); the feed is loaded and healthy; the target is listed, done, unpinned and
- * holds nothing; it is the run or still below it; and no worker below it is busy. Anything else
- * is skipped.
+ * no worker in it busy); the feed is loaded and healthy on every member's host; the target is the
+ * run or still below it, done, unpinned and holds nothing; and no worker below it is busy.
+ * Anything else is skipped.
  */
 export function runArchiveStillOk(workspaceKey: string, rootKey: string, input: RunsInput): boolean {
-  if (!feedReady(workspaceKey, input)) return false;
+  if (!feedReady(rootKey, input)) return false;
   const workspaces = activeWorkspaces(input);
   const live = liveCoordinators(workspaces, input.coordinators);
   const root = workspaces.find((item) => item.key === rootKey);
   if (!root || root.indicator !== "done" || live.has(rootKey)) return false;
-  const workspace = workspaces.find((item) => item.key === workspaceKey);
+  const members = membersOf(rootKey, workspaces, input.coordinators);
+  if (!members.every((member) => feedReady(member.key, input))) return false;
+  const workspace = workspaceKey === rootKey ? root : members.find((item) => item.key === workspaceKey);
   if (!workspace || workspace.indicator !== "done" || keptFor(input, workspace) !== null) return false;
-  if (workspaceKey !== rootKey) {
-    const seen = new Set<string>([workspaceKey]);
-    let above = input.coordinators.get(workspaceKey);
-    while (above !== undefined && above !== rootKey && !seen.has(above)) {
-      seen.add(above);
-      above = input.coordinators.get(above);
-    }
-    if (above !== rootKey) return false;
-  }
   return !live.has(workspaceKey);
 }
 

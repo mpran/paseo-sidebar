@@ -431,6 +431,26 @@ describe("Archive run", () => {
     }
   });
 
+  describe("a member on another host", () => {
+    const remote = () => [
+      ...finished(),
+      { ...ws("x1", "brain", { title: "Remote", ...workerOf("a-r") }), key: JSON.stringify(["linux", "x1"]) },
+    ];
+    const macOnly = (hostId: string) => hostId === "mac";
+
+    it("hides Archive run and has no plan while that host hasn't loaded", () => {
+      const data = runsInput(remote(), coordinatorAgents, { loaded: macOnly });
+      expect(header(runsSections(data, []), "r")?.queue?.actions).toEqual([]);
+      expect(planFor(data)).toBeNull();
+      expect(planFor(runsInput(remote(), coordinatorAgents))?.names).toContain("Remote");
+    });
+
+    it("refuses every target at confirm while that host isn't loaded", () => {
+      const data = runsInput(remote(), coordinatorAgents, { loaded: macOnly });
+      for (const id of ["r", "w1", "w2", "s1"]) expect(runArchiveStillOk(key(id), key("r"), data)).toBe(false);
+    });
+  });
+
   it("archives the run and its members, deepest first, and names them run first in tree order", () => {
     const plan = planFor(runsInput(finished(), coordinatorAgents))!;
     expect(plan.names).toEqual(["Rates run", "Worker 1", "Worker 2", "Sub 1"]);
