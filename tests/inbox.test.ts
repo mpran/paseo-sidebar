@@ -140,6 +140,19 @@ describe("Inbox sections", () => {
     ]);
   });
 
+  it("keeps an agent's requests together on an equal wait: agent key, then request order", () => {
+    const result = inboxSections(
+      build([ws("w1", "brain", { indicator: "needs_input" }), ws("w2", "brain", { indicator: "needs_input" })], {
+        agents: [detail("y", "w1"), detail("x", "w2")],
+        feed: {
+          y: entry("w1", [req("y1", { title: "y1" }), req("y2", { title: "y2" })], { attentionAt: NOW - MIN }),
+          x: entry("w2", [req("x1", { title: "x1" }), req("x2", { title: "x2" })], { attentionAt: NOW - MIN }),
+        },
+      }),
+    );
+    expect(titles(find(result.sections, "requests"))).toEqual(["Bash: x1", "Bash: x2", "Bash: y1", "Bash: y2"]);
+  });
+
   it("takes the wait from the agent's attention time, else the workspace's status time", () => {
     const workspace = ws("w", "brain", { statusEnteredAt: NOW - HOUR });
     expect(waitTime(entry("w", [], { attentionAt: NOW - MIN }), workspace)).toBe(NOW - MIN);

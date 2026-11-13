@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PermissionRequest } from "../shared/agent-feed";
+import { type PermissionRequest, parseAgent } from "../shared/agent-feed";
 import {
   EXCERPT_MAX,
   parseQuestions,
@@ -58,6 +58,26 @@ describe("permission buttons", () => {
         { kind: "respond", response: { behavior: "deny", selectedActionId: "odd", message: "Denied by user" } },
       ],
       ["Plain", "default", { kind: "respond", response: { behavior: "allow", selectedActionId: "plain" } }],
+    ]);
+  });
+
+  it("parses an action with an extra intent field and ignores the field", () => {
+    const { parse } = parseAgent("mac", {
+      id: "a1",
+      pendingPermissions: [
+        {
+          id: "r1",
+          name: "Bash",
+          kind: "tool",
+          actions: [{ id: "once", label: "Allow once", behavior: "allow", variant: "primary", intent: "allow_once" }],
+        },
+      ],
+    });
+    if (parse.kind !== "ok") throw new Error(`expected ok, got ${parse.kind}`);
+    const request = parse.agent.requests[0]!;
+    expect(request.actions).toEqual([{ id: "once", label: "Allow once", behavior: "allow", variant: "primary" }]);
+    expect(summary(request)).toEqual([
+      ["Allow once", "primary", { kind: "respond", response: { behavior: "allow", selectedActionId: "once" } }],
     ]);
   });
 
