@@ -279,6 +279,30 @@ describe("host feed controller", () => {
     expect(h.store.status().error).toBe("connection");
   });
 
+  it("stops on a repeated page cursor and counts it as a failure", async () => {
+    const h = harness();
+    h.feed.start();
+    const sub = await h.connect();
+    sub.snapshot(page([withPr("w1", 1)], "c2"));
+    h.lists[0]?.result.resolve(page([withPr("w2", 2)], "c3"));
+    await flush();
+    h.lists[1]?.result.resolve(page([withPr("w3", 3)], "c2"));
+    await flush();
+    expect(h.lists).toHaveLength(2);
+    expect(h.store.status().error).toBe("connection");
+    expect(sub.released).toBe(true);
+  });
+
+  it("counts more pages without a cursor as a failure", async () => {
+    const h = harness();
+    h.feed.start();
+    const sub = await h.connect();
+    sub.snapshot({ entries: [withPr("w1", 1)], pageInfo: { hasMore: true, nextCursor: null } });
+    await flush();
+    expect(h.store.status().error).toBe("connection");
+    expect(sub.released).toBe(true);
+  });
+
   it("retries without background workspaces when the daemon refuses them", async () => {
     const h = harness();
     h.feed.start();

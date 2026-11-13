@@ -129,11 +129,16 @@ export function createHostFeedController(deps: HostFeedDeps): HostFeedController
   });
 
   /** Merges a page into the live host and returns the next cursor, or null after the last page. */
-  const take = (page: FeedPage): string | null => {
+  const take = (page: FeedPage, cursors: Set<string>): string | null => {
     const { host, keys } = upsertPage(store.host(serverId), serverId, page.entries, touched);
     for (const key of keys) seen.add(key);
     store.setHost(serverId, host);
-    return page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? null) : null;
+    if (!page.pageInfo.hasMore) return null;
+    const cursor = page.pageInfo.nextCursor;
+    if (!cursor) throw new Error("Workspace list has more pages but no cursor");
+    if (cursors.has(cursor)) throw new Error(`Workspace list repeated page cursor ${cursor}`);
+    cursors.add(cursor);
+    return cursor;
   };
   const loaded = () => {
     store.setHost(serverId, pruneHost(store.host(serverId), seen));
@@ -142,11 +147,12 @@ export function createHostFeedController(deps: HostFeedDeps): HostFeedController
   };
 
   async function loadPages(first: string, current: number): Promise<void> {
+    const cursors = new Set([first]);
     let next: string | null = first;
     while (next !== null) {
       const page = await deps.list(query(next));
       if (disposed || current !== generation) return;
-      next = take(page);
+      next = take(page, cursors);
     }
     loaded();
   }
@@ -157,7 +163,7 @@ export function createHostFeedController(deps: HostFeedDeps): HostFeedController
       const current = generation;
       touched = new Set();
       seen = new Set();
-      const cursor = take(page);
+      const cursor = take(page, new Set());
       if (cursor === null) {
         loaded();
         return;
