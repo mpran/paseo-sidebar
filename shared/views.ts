@@ -983,7 +983,7 @@ export interface SectionSearch {
   matches: ReadonlySet<string>;
   /** Row key → agent titles that make a row match. */
   agentLines: ReadonlyMap<string, readonly string[]>;
-  /** Workspace ref key of the first matching row. */
+  /** Workspace ref key of the first matching row that can open (not Gone). */
   firstWorkspace: string | null;
 }
 
@@ -1028,7 +1028,8 @@ export function searchSections(
     if (self) {
       matches.add(node.key);
       if (agents.length > 0) agentLines.set(node.key, agents);
-      firstWorkspace ??= node.workspaceKey;
+      // A Gone row has nothing to open.
+      if (!node.queue?.gone) firstWorkspace ??= node.workspaceKey;
     }
     const workers = node.workers.flatMap((worker) => visit(worker) ?? []);
     if (self && top && options.wholeRuns) {

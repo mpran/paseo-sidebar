@@ -1644,7 +1644,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         return;
       }
       if (!row) return;
-      if (event.key === "F2" && editable && (row.kind === "folder" || row.kind === "workspace")) {
+      if (event.key === "F2" && editable && !inert(row) && (row.kind === "folder" || row.kind === "workspace")) {
         event.preventDefault();
         select(row, "rename");
       } else if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
@@ -2002,10 +2002,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   useEffect(() => watchFindShortcut(root.current, () => searchInput.current?.focus()), []);
 
+  /** Enter in the search field opens the first match as a press would, held and seen in Catch up. */
   const openFirstMatch = () => {
     const first = sectionSearch.firstWorkspace ?? search.firstWorkspace;
-    const ref = first ? entities.workspaceRefs.get(first) : undefined;
-    if (ref) navigation.openWorkspace(ref);
+    if (first) openWorkspace(first);
   };
   const onSearchKey = (event: { nativeEvent: { key: string }; preventDefault(): void }) => {
     const key = event.nativeEvent.key;

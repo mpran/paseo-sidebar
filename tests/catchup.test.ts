@@ -413,6 +413,14 @@ describe("catchUpSections", () => {
     expect(result.working).toBe(1);
   });
 
+  it("never offers a Gone row as the search's first workspace to open", () => {
+    const result = catchUpSections(b, data, []);
+    const first = (terms: string[]) =>
+      searchSections(result.sections, terms, new Map(), data.index, new Map(), result.searchText).firstWorkspace;
+    expect(first(["zed"])).toBeNull();
+    expect(first(["opened"])).toBe(key("prs"));
+  });
+
   it("is empty without a baseline", () => {
     expect(catchUpSections(undefined, data, []).sections).toEqual([]);
   });
