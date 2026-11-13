@@ -1,4 +1,5 @@
 import type { ViewMode, ViewPrefs } from "./layout";
+import { type PrState, prStateLabel } from "./pr";
 
 export type MenuAction =
   | "showInFolders"
@@ -10,6 +11,7 @@ export type MenuAction =
   | "delete"
   | "newWorkspace"
   | "removeFromFolder"
+  | "openPr"
   | "copyBranch"
   | "archive";
 
@@ -34,6 +36,8 @@ export type MenuSubject =
       branch: string | null;
       /** Rows in Focus sections and All open groups. */
       showInFolders?: boolean;
+      /** The workspace's pull request; null while the PR feed is in error. */
+      pr?: { number: number; state: PrState } | null;
     }
   | { kind: "section"; expanded: boolean; project: boolean };
 
@@ -93,6 +97,14 @@ export function menuFor(subject: MenuSubject): MenuEntry[] {
           id: "showInFolders",
           label: "Show in folders",
           icon: "FolderOpen",
+        });
+      if (subject.pr)
+        entries.push({
+          type: "item",
+          id: "openPr",
+          label: "Open pull request",
+          icon: "ExternalLink",
+          hint: `#${subject.pr.number} · ${prStateLabel(subject.pr.state)}`,
         });
       if (subject.branch !== null)
         entries.push({ type: "item", id: "copyBranch", label: "Copy branch name", icon: "Copy" });

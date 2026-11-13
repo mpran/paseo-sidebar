@@ -76,6 +76,34 @@ describe("menuFor: views", () => {
     );
   });
 
+  it("offers Open pull request only with a PR, hinted with its number and state", () => {
+    const pr = { number: 412, state: "draft" } as const;
+    expect(ids(menuFor({ kind: "workspace", pinned: false, branch: "main", pr }))).toEqual([
+      "rename",
+      "pin",
+      "openPr",
+      "copyBranch",
+      "—",
+      "archive",
+    ]);
+    expect(
+      ids(menuFor({ kind: "workspace", pinned: false, branch: null, showInFolders: true, pr })),
+    ).toEqual(["rename", "pin", "showInFolders", "openPr", "—", "archive"]);
+    expect(menuFor({ kind: "workspace", pinned: false, branch: null, pr })).toContainEqual({
+      type: "item",
+      id: "openPr",
+      label: "Open pull request",
+      icon: "ExternalLink",
+      hint: "#412 · Draft",
+    });
+    expect(ids(menuFor({ kind: "workspace", pinned: false, branch: null, pr: null }))).toEqual([
+      "rename",
+      "pin",
+      "—",
+      "archive",
+    ]);
+  });
+
   it("offers Collapse or Expand on a section header", () => {
     expect(menuFor({ kind: "section", expanded: true, project: false })).toEqual([
       { type: "item", id: "toggleSection", label: "Collapse", icon: "ChevronsDownUp" },
