@@ -62,22 +62,43 @@ export function draftFor(
 export interface SendAttempt {
   messageId: string;
   text: string;
-  steer: boolean;
 }
 
 /**
- * The attempt for a send. Sending the same request again keeps the message id, so a retry after
- * a lost reply isn't delivered twice; a changed text or turn behaviour is a new message, which
- * the daemon would refuse under the old id.
+ * The attempt for a send. Sending the same text again keeps the message id, so a retry after a
+ * lost reply isn't delivered twice; a changed text is a new message, which the daemon would
+ * refuse under the old id. Every send steers, so the turn behaviour never changes.
  */
-export function nextAttempt(
-  last: SendAttempt | null,
-  text: string,
-  steer: boolean,
-  newId: () => string,
-): SendAttempt {
-  if (last !== null && last.text === text && last.steer === steer) return last;
-  return { messageId: newId(), text, steer };
+export function nextAttempt(last: SendAttempt | null, text: string, newId: () => string): SendAttempt {
+  if (last !== null && last.text === text) return last;
+  return { messageId: newId(), text };
+}
+
+export function sendFailure(error: string): string {
+  return `Couldn’t send: ${error}`;
+}
+
+export const PENDING_REQUEST_HINT = "The agent is waiting on a request. Answer it first.";
+
+export type ComposerSend =
+  | { kind: "refuse"; message: string }
+  | { kind: "send"; options: { messageId: string; activeTurnBehavior: "steer" } };
+
+/**
+ * What a composer send does once its agent is refreshed. A send clears pending permissions, and
+ * the snapshot doesn't show a non-root agent's request, so the refreshed agent decides. Always
+ * `steer`: a working agent gets the text in its turn, an idle one starts a turn.
+ * `pendingPermissions` is null when the refresh found no agent.
+ */
+export function composerSend(
+  refreshed: { pendingPermissions: readonly unknown[] | null } | { error: string },
+  messageId: string,
+): ComposerSend {
+  if ("error" in refreshed) return { kind: "refuse", message: sendFailure(refreshed.error) };
+  if (refreshed.pendingPermissions === null)
+    return { kind: "refuse", message: sendFailure("the agent isn’t available any more") };
+  if (refreshed.pendingPermissions.length > 0) return { kind: "refuse", message: PENDING_REQUEST_HINT };
+  return { kind: "send", options: { messageId, activeTurnBehavior: "steer" } };
 }
 
 export type PromptPurpose = "retry" | "prompt";

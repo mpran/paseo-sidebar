@@ -102,10 +102,12 @@ import {
 import {
   type ComposerDraft,
   type SendAttempt,
+  composerSend,
   composerTitle,
   draftFor,
   needsAnswer,
   nextAttempt,
+  sendFailure,
   sentMessage,
 } from "../shared/prompts";
 import type { KillTarget, QueueAction, QueueHold } from "../shared/queues";
@@ -1917,35 +1919,46 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const attempt = useRef<{ composerId: string; attempt: SendAttempt } | null>(null);
 
   /**
-   * Sends the composer's text; a running agent gets it in its current turn. Throws on failure
-   * while the composer is open; once it's gone (mode switch), the result shows as a toast.
+   * Sends the composer's text to its agent, refreshed first: refused while it waits on a request,
+   * else always steered (`composerSend`). Throws the message to show while the composer is open;
+   * once it's gone (mode switch), the result shows as a toast. A refusal keeps the text.
    */
   const sendComposer = async (current: ComposerState, text: string) => {
     const details = agentDetailsRef.current;
     const ref = details.refs.get(current.agentKey);
-    if (!ref) throw new Error("The agent isn't available any more");
+    if (!ref) throw new Error(sendFailure("the agent isn’t available any more"));
     const agent = details.agents.find((item) => item.key === current.agentKey);
     const workspace = workspaceByKey.get(current.workspaceKey);
     // A send clears pending permissions; one that arrived while typing is answered first.
     const waiting = (agentStore.agents().get(current.agentKey)?.requests.length ?? 0) > 0;
     if (waiting || (workspace && needsAnswer(workspace.indicator, agent ?? null)))
-      throw new Error("the agent is waiting on a request. Open the workspace to answer it.");
-    const running = agent?.status === "running";
+      throw new Error(sendFailure("the agent is waiting on a request. Open the workspace to answer it."));
     const last = attempt.current?.composerId === current.id ? attempt.current.attempt : null;
-    const next = nextAttempt(last, text, running, newId);
+    const next = nextAttempt(last, text, newId);
     attempt.current = { composerId: current.id, attempt: next };
     sending.current = current.id;
+    let failure: string | null = null;
     try {
-      await paseo.agents.ref(ref).send(text, {
-        messageId: next.messageId,
-        ...(running ? { activeTurnBehavior: "steer" as const } : {}),
-      });
+      const handle = paseo.agents.ref(ref);
+      let refreshed: Parameters<typeof composerSend>[0];
+      try {
+        const result = await handle.refresh();
+        refreshed = { pendingPermissions: result === null ? null : handle.pendingPermissions };
+      } catch (error) {
+        refreshed = { error: message(error) };
+      }
+      const decision = composerSend(refreshed, next.messageId);
+      if (decision.kind === "refuse") failure = decision.message;
+      else await handle.send(text, decision.options);
     } catch (error) {
-      if (composerRef.current?.id === current.id) throw error;
-      show({ message: `Couldn’t send: ${message(error)}`, error: true });
-      return;
+      failure = sendFailure(message(error));
     } finally {
       if (sending.current === current.id) sending.current = null;
+    }
+    if (failure !== null) {
+      if (composerRef.current?.id === current.id) throw new Error(failure);
+      show({ message: failure, error: true });
+      return;
     }
     setComposer((open) => (open?.id === current.id ? null : open));
     if (draft.current?.workspaceKey === current.workspaceKey) draft.current = null;

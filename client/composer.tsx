@@ -37,7 +37,7 @@ export function Composer({
   touch: boolean;
   /** The text after each edit, so the caller can keep it if the composer goes away. */
   onChange(text: string): void;
-  /** Rejects with the send error. */
+  /** Rejects with the message to show: the send error, or why it was refused. */
   onSend(text: string): Promise<void>;
   onCancel(): void;
 }) {
@@ -146,7 +146,7 @@ export function Composer({
       ) : null}
       {error ? (
         <Text role="alert" style={{ color: theme.colors.statusDanger, fontSize: 11, lineHeight: 14 }}>
-          Couldn’t send: {error}
+          {error}
         </Text>
       ) : null}
       <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 6 }}>

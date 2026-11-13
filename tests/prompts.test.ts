@@ -7,6 +7,7 @@ import {
   STATUS_PROMPT,
   agentsByWorkspace,
   checkNames,
+  composerSend,
   composerTitle,
   fixPrompt,
   draftFor,
@@ -194,20 +195,46 @@ describe("nextAttempt", () => {
 
   it("takes a new message id for the first send", () => {
     count = 0;
-    expect(nextAttempt(null, "Fix it", false, id)).toEqual({ messageId: "m1", text: "Fix it", steer: false });
+    expect(nextAttempt(null, "Fix it", id)).toEqual({ messageId: "m1", text: "Fix it" });
   });
 
-  it("keeps the message id when the same request is sent again, so the daemon sends it once", () => {
+  it("keeps the message id when the same text is sent again, so the daemon sends it once", () => {
     count = 0;
-    const first = nextAttempt(null, "Fix it", false, id);
-    expect(nextAttempt(first, "Fix it", false, id)).toBe(first);
+    const first = nextAttempt(null, "Fix it", id);
+    expect(nextAttempt(first, "Fix it", id)).toBe(first);
   });
 
-  it("takes a new id once the text or the turn behaviour changes", () => {
+  it("takes a new id once the text changes", () => {
     count = 0;
-    const first = nextAttempt(null, "Fix it", false, id);
-    expect(nextAttempt(first, "Fix it now", false, id).messageId).toBe("m2");
-    expect(nextAttempt(first, "Fix it", true, id).messageId).toBe("m3");
+    const first = nextAttempt(null, "Fix it", id);
+    expect(nextAttempt(first, "Fix it now", id).messageId).toBe("m2");
+  });
+});
+
+describe("composerSend", () => {
+  it("always steers, so a working agent gets it in its turn and an idle one starts a turn", () => {
+    expect(composerSend({ pendingPermissions: [] }, "m1")).toEqual({
+      kind: "send",
+      options: { messageId: "m1", activeTurnBehavior: "steer" },
+    });
+  });
+
+  it("refuses while the refreshed agent waits on a request: a send would clear it", () => {
+    expect(composerSend({ pendingPermissions: [{ id: "p1" }] }, "m1")).toEqual({
+      kind: "refuse",
+      message: "The agent is waiting on a request. Answer it first.",
+    });
+  });
+
+  it("refuses when the refresh fails or finds no agent, and says why", () => {
+    expect(composerSend({ error: "connection lost" }, "m1")).toEqual({
+      kind: "refuse",
+      message: "Couldn’t send: connection lost",
+    });
+    expect(composerSend({ pendingPermissions: null }, "m1")).toEqual({
+      kind: "refuse",
+      message: "Couldn’t send: the agent isn’t available any more",
+    });
   });
 });
 
