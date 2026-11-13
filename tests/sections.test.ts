@@ -128,3 +128,15 @@ describe("searchSections", () => {
     expect(result.sections.map((section) => section.projectKey)).toEqual([P("brain")]);
   });
 });
+
+describe("searchSections by PR number", () => {
+  it("matches #N and N on section rows", () => {
+    const prs = new Map([[key("dock"), "#412"]]);
+    const sections = focusSections(world, null).sections;
+    for (const query of ["#412", "412"]) {
+      const result = searchSections(sections, [query], NO_AGENTS, world.index, prs);
+      expect([...result.matches]).toEqual([`section:focus:needs/${key("dock")}`]);
+    }
+    expect(searchSections(sections, ["412"], NO_AGENTS, world.index).matches.size).toBe(0);
+  });
+});

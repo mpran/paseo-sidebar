@@ -817,14 +817,16 @@ export interface SectionSearch {
 
 /**
  * Focus sections or All open groups filtered to `terms` (from `searchTerms`). Each term must
- * match the row's title, branch, context line, project name or one of its agents' titles.
- * Headers stay above their remaining rows; a coordinator stays to reach a matching worker.
+ * match the row's title, branch, context line, project name, PR number (`#N`, from `prText`) or
+ * one of its agents' titles. Headers stay above their remaining rows; a coordinator stays to
+ * reach a matching worker.
  */
 export function searchSections(
   sections: readonly SectionNode[],
   terms: readonly string[],
   agentTitles: ReadonlyMap<string, readonly string[]>,
   index: TreeIndex,
+  prText: ReadonlyMap<string, string> = new Map(),
 ): SectionSearch {
   const matches = new Set<string>();
   const agentLines = new Map<string, readonly string[]>();
@@ -839,6 +841,7 @@ export function searchSections(
       node.branch,
       node.detail?.context ?? null,
       index.projectName.get(node.projectKey) ?? null,
+      prText.get(node.workspaceKey) ?? null,
     ];
     const missing = terms.filter((term) => !fields.some((field) => contains(field, term)));
     const agents =

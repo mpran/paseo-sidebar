@@ -58,9 +58,12 @@ export function coveringAgents(titles: readonly string[], missing: readonly stri
   return picked;
 }
 
+const NO_PRS: ReadonlyMap<string, string> = new Map();
+
 /**
  * The tree filtered to `terms` (from `searchTerms`). Every term must match one field of the same
- * row: a folder's or project's name, or a workspace's title, branch or one of its agents' titles.
+ * row: a folder's or project's name, or a workspace's title, branch, PR number (`#N`, from
+ * `prText` by workspace ref key) or one of its agents' titles.
  * A matching folder or project keeps all its contents; everything else keeps only the paths to
  * matches. Ancestors of matches are expanded, as are matching projects and the folders of a
  * matching folder's subtree. An empty query returns the tree as is.
@@ -69,6 +72,7 @@ export function searchTree(
   tree: (FolderNode | ProjectNode)[],
   terms: readonly string[],
   agentTitles: ReadonlyMap<string, readonly string[]>,
+  prText: ReadonlyMap<string, string> = NO_PRS,
 ): SearchResult {
   const matches = new Set<string>();
   const agentLines = new Map<string, readonly string[]>();
@@ -82,8 +86,9 @@ export function searchTree(
   const nameMatches = (name: string) => terms.every((term) => contains(name, term));
 
   const visitWorkspace = (node: WorkspaceNode, whole: boolean): WorkspaceNode | null => {
+    const pr = prText.get(node.workspaceKey) ?? null;
     const missing = terms.filter(
-      (term) => !contains(node.title, term) && !contains(node.branch, term),
+      (term) => !contains(node.title, term) && !contains(node.branch, term) && !contains(pr, term),
     );
     const agents =
       missing.length === 0 ? [] : coveringAgents(agentTitles.get(node.workspaceKey) ?? [], missing);

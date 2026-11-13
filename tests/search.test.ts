@@ -407,3 +407,34 @@ describe("highlightSegments", () => {
     expect(highlightSegments("abc", ["x"])).toEqual([{ text: "abc", match: false }]);
   });
 });
+
+describe("searchTree by PR number", () => {
+  const prs = new Map([
+    [key("login"), "#412"],
+    [key("deploy"), "#77"],
+  ]);
+  const byPr = (query: string) => searchTree(tree, searchTerms(query), noTitles, prs);
+
+  it("matches #N and N", () => {
+    for (const query of ["#412", "412"]) {
+      const result = byPr(query);
+      expect([...result.matches]).toEqual([W("login")]);
+      expect(result.firstWorkspace).toBe(key("login"));
+    }
+  });
+
+  it("needs every term on the same row", () => {
+    expect([...byPr("412 login").matches]).toEqual([W("login")]);
+    expect([...byPr("412 billing").matches]).toEqual([]);
+  });
+
+  it("reaches a worker through its coordinator", () => {
+    const result = byPr("#77");
+    expect(result.matches.has(W("deploy"))).toBe(true);
+    expect(result.expanded?.has(W("coord"))).toBe(true);
+  });
+
+  it("matches nothing without PR numbers, e.g. while the feed is in error", () => {
+    expect(search("#412").matches.size).toBe(0);
+  });
+});
