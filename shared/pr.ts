@@ -266,6 +266,108 @@ export function retryDelay(attempt: number): number {
   return Math.min(RETRY_FIRST_MS * 2 ** Math.min(attempt, 16), RETRY_MAX_MS);
 }
 
+// ------------------------------------------------------------------ feed store
+
+/**
+ * Every online host's PRs plus the feed's error, outside React so each row can select its own
+ * entry. While the feed is in error every row reads null and search gets no PR numbers, on
+ * healthy hosts too, so the state stays legible.
+ */
+export interface PrFeedStore {
+  subscribe(listener: () => void): () => void;
+  /** The workspace's PR by ref key; null for every workspace while the feed is in error. */
+  pr(workspaceKey: string): PrInfo | null;
+  /** Workspace ref key → `#N` for search; empty while the feed is in error. */
+  searchText(): ReadonlyMap<string, string>;
+  status(): FeedStatus;
+  /** The error the bar shows, or null when healthy or dismissed for this error. */
+  bar(): FeedErrorKind | null;
+  /** Hides the bar until the error kind changes or a recovery is followed by a new failure. */
+  dismiss(): void;
+  host(serverId: string): HostPrs;
+  setHost(serverId: string, host: HostPrs): void;
+  setFailing(serverId: string, failing: boolean): void;
+  /** Forgets a host that went offline: it contributes nothing and is not an error. */
+  dropHost(serverId: string): void;
+  /** The feed threw while rendering. */
+  crash(): void;
+}
+
+const NO_TEXT: ReadonlyMap<string, string> = new Map();
+
+export function createPrFeedStore(): PrFeedStore {
+  const hosts = new Map<string, HostPrs>();
+  const failing = new Set<string>();
+  const listeners = new Set<() => void>();
+  let crashed = false;
+  let merged = new Map<string, PrInfo>();
+  let text: ReadonlyMap<string, string> | null = null;
+  let status: FeedStatus = { error: null, episode: 0 };
+  let dismissed: number | null = null;
+
+  const notify = () => {
+    for (const listener of [...listeners]) listener();
+  };
+  const changed = (prsChanged: boolean) => {
+    if (prsChanged) {
+      merged = new Map();
+      for (const host of hosts.values()) for (const [key, pr] of host.prs) merged.set(key, pr);
+      text = null;
+    }
+    const malformed = [...hosts.values()].some((host) => host.malformed.size > 0);
+    const next = nextFeedStatus(
+      status,
+      feedError({ malformed, failing: crashed || failing.size > 0 }),
+    );
+    if (!prsChanged && next === status) return;
+    status = next;
+    notify();
+  };
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    pr: (workspaceKey) => (status.error ? null : (merged.get(workspaceKey) ?? null)),
+    searchText() {
+      if (status.error) return NO_TEXT;
+      text ??= new Map([...merged].map(([key, pr]) => [key, prSearchText(pr)]));
+      return text;
+    },
+    status: () => status,
+    bar: () => (dismissed === status.episode ? null : status.error),
+    dismiss() {
+      if (status.error === null || dismissed === status.episode) return;
+      dismissed = status.episode;
+      notify();
+    },
+    host: (serverId) => hosts.get(serverId) ?? EMPTY_HOST,
+    setHost(serverId, host) {
+      if (hosts.get(serverId) === host) return;
+      hosts.set(serverId, host);
+      changed(true);
+    },
+    setFailing(serverId, value) {
+      if (failing.has(serverId) === value) return;
+      if (value) failing.add(serverId);
+      else failing.delete(serverId);
+      changed(false);
+    },
+    dropHost(serverId) {
+      const had = hosts.delete(serverId);
+      failing.delete(serverId);
+      changed(had);
+    },
+    crash() {
+      crashed = true;
+      changed(false);
+    },
+  };
+}
+
 // ------------------------------------------------------------------ display text
 
 const STATE_LABELS: Record<PrState, string> = {

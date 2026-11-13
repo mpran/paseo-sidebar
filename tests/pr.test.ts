@@ -6,6 +6,7 @@ import {
   MERGED_COLORS,
   applyUpdate,
   ciTooltip,
+  createPrFeedStore,
   feedError,
   nextFeedStatus,
   parsePr,
@@ -337,5 +338,117 @@ describe("feed status", () => {
     expect([0, 1, 2, 3, 4, 5, 6, 20].map(retryDelay)).toEqual([
       2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000,
     ]);
+  });
+});
+
+describe("feed store", () => {
+  const K = (host: string, id: string) => JSON.stringify([host, id]);
+  const loaded = () => {
+    const store = createPrFeedStore();
+    store.setHost("mac", snapshotHost("mac", [withPr({}, "w1"), withPr({ number: 7 }, "w2")]));
+    store.setHost("pi", snapshotHost("pi", [withPr({ number: 9 }, "w3")]));
+    return store;
+  };
+
+  it("merges every host's PRs by workspace ref key", () => {
+    const store = loaded();
+    expect(store.pr(K("mac", "w1"))?.number).toBe(412);
+    expect(store.pr(K("pi", "w3"))?.number).toBe(9);
+    expect(store.pr(K("pi", "w1"))).toBeNull();
+    expect([...store.searchText()]).toEqual([
+      [K("mac", "w1"), "#412"],
+      [K("mac", "w2"), "#7"],
+      [K("pi", "w3"), "#9"],
+    ]);
+  });
+
+  it("keeps other rows' entries when one PR changes", () => {
+    const store = loaded();
+    const before = store.pr(K("mac", "w2"));
+    const host = upsertHost(store.host("mac"), "mac", withPr({ isDraft: true }, "w1"));
+    store.setHost("mac", host);
+    expect(store.pr(K("mac", "w1"))?.state).toBe("draft");
+    expect(store.pr(K("mac", "w2"))).toBe(before);
+  });
+
+  it("notifies only when something changed", () => {
+    const store = loaded();
+    let calls = 0;
+    const off = store.subscribe(() => {
+      calls += 1;
+    });
+    store.setHost("mac", store.host("mac"));
+    store.setFailing("mac", false);
+    expect(calls).toBe(0);
+    store.setFailing("mac", true);
+    expect(calls).toBe(1);
+    off();
+    store.setFailing("mac", false);
+    expect(calls).toBe(1);
+  });
+
+  it("drops every badge and PR search on all hosts while one host fails", () => {
+    const store = loaded();
+    store.setFailing("pi", true);
+    expect(store.status().error).toBe("connection");
+    expect(store.pr(K("mac", "w1"))).toBeNull();
+    expect(store.searchText().size).toBe(0);
+    store.setFailing("pi", false);
+    expect(store.status().error).toBeNull();
+    expect(store.pr(K("mac", "w1"))?.number).toBe(412);
+  });
+
+  it("reports schema changed over connection lost", () => {
+    const store = loaded();
+    store.setFailing("pi", true);
+    store.setHost("mac", upsertHost(store.host("mac"), "mac", withPr({ state: 3 }, "w2")));
+    expect(store.status().error).toBe("schema");
+    expect(store.pr(K("mac", "w1"))).toBeNull();
+  });
+
+  it("treats a host going offline as no error and forgets its PRs", () => {
+    const store = loaded();
+    store.setFailing("pi", true);
+    store.dropHost("pi");
+    expect(store.status().error).toBeNull();
+    expect(store.pr(K("pi", "w3"))).toBeNull();
+    expect(store.pr(K("mac", "w1"))?.number).toBe(412);
+  });
+
+  it("turns a render crash into connection lost", () => {
+    const store = loaded();
+    store.crash();
+    expect(store.status().error).toBe("connection");
+    expect(store.pr(K("mac", "w1"))).toBeNull();
+  });
+
+  it("hides a dismissed bar until the error kind changes", () => {
+    const store = loaded();
+    store.setFailing("pi", true);
+    expect(store.bar()).toBe("connection");
+    store.dismiss();
+    expect(store.bar()).toBeNull();
+    expect(store.status().error).toBe("connection");
+    store.setHost("mac", upsertHost(store.host("mac"), "mac", withPr({ state: 3 }, "w2")));
+    expect(store.bar()).toBe("schema");
+  });
+
+  it("shows the bar again after a recovery followed by a new failure", () => {
+    const store = loaded();
+    store.setFailing("pi", true);
+    store.dismiss();
+    store.setFailing("pi", true);
+    expect(store.bar()).toBeNull();
+    store.setFailing("pi", false);
+    expect(store.bar()).toBeNull();
+    store.setFailing("pi", true);
+    expect(store.bar()).toBe("connection");
+  });
+
+  it("ignores a dismiss while healthy", () => {
+    const store = loaded();
+    store.dismiss();
+    store.setFailing("pi", true);
+    expect(store.bar()).toBe("connection");
   });
 });
