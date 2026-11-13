@@ -40,7 +40,7 @@ import {
   type WorkspaceFeedError,
   createPrFeedStore,
 } from "../shared/pr";
-import { composerTitle, sentMessage } from "../shared/prompts";
+import { composerTitle, needsAnswer, sentMessage } from "../shared/prompts";
 import type { QueueAction, QueueHold } from "../shared/queues";
 import { searchTerms, searchTree, withOverrides } from "../shared/search";
 import {
@@ -1330,6 +1330,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     const ref = details.refs.get(current.agentKey);
     if (!ref) throw new Error("The agent isn't available any more");
     const agent = details.agents.find((item) => item.key === current.agentKey);
+    const workspace = workspaceByKey.get(current.workspaceKey);
+    // A send clears pending permissions; one that arrived while typing is answered first.
+    if (workspace && needsAnswer(workspace.indicator, agent ?? null))
+      throw new Error("the agent is waiting on a request. Open the workspace to answer it.");
     const running = agent?.status === "running";
     await paseo.agents.ref(ref).send(text, running ? { activeTurnBehavior: "steer" } : undefined);
     setComposer((open) => (open === current ? null : open));
