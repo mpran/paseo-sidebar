@@ -580,7 +580,7 @@ export function cleanupNotice(unavailable: "git" | "pr"): { title: string; body:
   const what = unavailable === "git" ? "Git status" : "Pull request status";
   return {
     title: "Can’t tell what’s safe to archive",
-    body: `${what} is unavailable. Archive from a row menu after checking the workspace.`,
+    body: `${what} is unavailable. Check the workspace, then archive it from Folders.`,
   };
 }
 

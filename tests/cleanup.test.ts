@@ -773,11 +773,11 @@ describe("cleanupStrip, notice and empty", () => {
   it("explains what's missing while a family is in error", () => {
     expect(cleanupNotice("pr")).toEqual({
       title: "Can’t tell what’s safe to archive",
-      body: "Pull request status is unavailable. Archive from a row menu after checking the workspace.",
+      body: "Pull request status is unavailable. Check the workspace, then archive it from Folders.",
     });
     expect(cleanupNotice("git")).toEqual({
       title: "Can’t tell what’s safe to archive",
-      body: "Git status is unavailable. Archive from a row menu after checking the workspace.",
+      body: "Git status is unavailable. Check the workspace, then archive it from Folders.",
     });
   });
 
