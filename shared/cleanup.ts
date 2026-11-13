@@ -9,6 +9,7 @@ import {
 } from "./git";
 import type { FeedHealth, PrInfo } from "./pr";
 import { agentsByWorkspace } from "./prompts";
+import { parsePlacementKey } from "./placement";
 import { shipArchiveOk } from "./ship";
 import {
   type KillTarget,
@@ -219,6 +220,8 @@ export interface CleanupInput extends ViewInput {
   fields: ReadonlyMap<string, QueueFields>;
   /** Live terminals by workspace ref key; none for hosts whose terminals can't be listed. */
   terminals: ReadonlyMap<string, readonly TerminalInfo[]>;
+  /** Hosts whose terminals were listed; on any other the counts leave terminals out. */
+  terminalsKnown: ReadonlySet<string>;
   now: number;
   /** The host's feed has fully loaded since its last subscribe; what a confirm requires. */
   loaded(hostId: string): boolean;
@@ -404,8 +407,16 @@ function cleanupRow(context: Context, workspace: WorkspaceInfo, section: Cleanup
     }
     case "running": {
       const scripts = runningScripts(git, input.health);
-      line2 = after([text(aliveText(facts.terminals, scripts))]);
-      const targets = killTargets(facts.terminals, scripts);
+      const hostId = parsePlacementKey(workspace.key)?.hostId;
+      const known = hostId !== undefined && input.terminalsKnown.has(hostId);
+      const alive = aliveText(facts.terminals, scripts);
+      // Without the host's terminals Kill would stop only some of what's alive: none offered.
+      line2 = after(
+        known
+          ? [text(alive)]
+          : [...(alive ? [text(alive), SEPARATOR] : []), text("terminals unknown")],
+      );
+      const targets = known ? killTargets(facts.terminals, scripts) : [];
       if (targets.length > 0)
         action = { id: "kill", label: "Kill", icon: "Terminal", kind: "default", targets };
       break;

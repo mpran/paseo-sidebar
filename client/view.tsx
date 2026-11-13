@@ -293,8 +293,13 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   );
   const terminals = useTerminalData(mode === "cleanup");
   const cleanupInput = useMemo<CleanupInput>(
-    () => ({ ...shipInput, terminals: terminals.data.byWorkspace, now }),
-    [shipInput, terminals.data.byWorkspace, now],
+    () => ({
+      ...shipInput,
+      terminals: terminals.data.byWorkspace,
+      terminalsKnown: terminals.data.known,
+      now,
+    }),
+    [shipInput, terminals.data.byWorkspace, terminals.data.known, now],
   );
   // What a confirm re-checks against: the latest render's input with the feed as it is now.
   const cleanupInputRef = useRef(cleanupInput);

@@ -9,10 +9,12 @@ import {
   useState,
 } from "react";
 import type { TerminalInfo } from "../shared/cleanup";
+import { retryDelay } from "../shared/pr";
 
 // Live terminals per workspace for Cleanup. `useTerminals` throws for a host without the
 // `terminalCollection` feature; each host reads inside its own boundary, so such a host just
-// contributes no terminals and Cleanup counts its scripts only. No bar.
+// contributes no terminals, Cleanup counts its scripts only and says its terminals are unknown.
+// The boundary tries again with backoff; a host going offline and back mounts a fresh one. No bar.
 
 interface HostEntry {
   workspaceKey: string;
@@ -27,6 +29,8 @@ export interface TerminalData {
   byWorkspace: ReadonlyMap<string, readonly TerminalInfo[]>;
   /** Terminal refs by ref key, for Kill. */
   refs: ReadonlyMap<string, TerminalRef>;
+  /** Hosts whose terminals are listed; any other host's are unknown. */
+  known: ReadonlySet<string>;
 }
 
 function HostTerminals({ hostId, report }: { hostId: string; report: Report }): null {
@@ -47,12 +51,14 @@ function HostTerminals({ hostId, report }: { hostId: string; report: Report }): 
   return null;
 }
 
-/** A host whose terminals can't be read contributes none. */
+/** A host whose terminals can't be read contributes none, until a retry reads them. */
 class HostBoundary extends Component<
   { hostId: string; report: Report; children?: ReactNode },
   { failed: boolean }
 > {
   override state = { failed: false };
+  private attempt = 0;
+  private retry: ReturnType<typeof setTimeout> | null = null;
 
   static getDerivedStateFromError(): { failed: boolean } {
     return { failed: true };
@@ -60,6 +66,16 @@ class HostBoundary extends Component<
 
   override componentDidCatch(): void {
     this.props.report(this.props.hostId, null);
+    if (this.retry !== null) clearTimeout(this.retry);
+    this.retry = setTimeout(() => {
+      this.retry = null;
+      this.setState({ failed: false });
+    }, retryDelay(this.attempt));
+    this.attempt += 1;
+  }
+
+  override componentWillUnmount(): void {
+    if (this.retry !== null) clearTimeout(this.retry);
   }
 
   override render(): ReactNode {
@@ -67,7 +83,7 @@ class HostBoundary extends Component<
   }
 }
 
-const NO_DATA: TerminalData = { byWorkspace: new Map(), refs: new Map() };
+const NO_DATA: TerminalData = { byWorkspace: new Map(), refs: new Map(), known: new Set() };
 
 /**
  * Every online host's live terminals while `enabled`. Returns the data and the element that
@@ -98,7 +114,7 @@ export function useTerminalData(enabled: boolean): { data: TerminalData; feeds: 
         else byWorkspace.set(entry.workspaceKey, [entry.terminal]);
         refs.set(entry.terminal.key, entry.ref);
       }
-    return { byWorkspace, refs };
+    return { byWorkspace, refs, known: new Set(hosts.keys()) };
   }, [enabled, hosts]);
   const feeds = enabled
     ? online.map((hostId) =>

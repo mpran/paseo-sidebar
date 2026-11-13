@@ -96,6 +96,7 @@ function cleanupInput(
     treeAgents?: ReturnType<typeof treeAgent>[];
     now?: number;
     loaded?: (hostId: string) => boolean;
+    terminalsKnown?: string[];
   } = {},
 ): CleanupInput {
   const base = input(workspaces, options.treeAgents ?? []);
@@ -115,6 +116,7 @@ function cleanupInput(
     terminals: new Map(Object.entries(data.terminals ?? {}).map(([id, list]) => [key(id), list])),
     now: options.now ?? NOW,
     loaded: options.loaded ?? (() => true),
+    terminalsKnown: new Set(options.terminalsKnown ?? ["mac"]),
   };
 }
 
@@ -403,7 +405,7 @@ describe("Cleanup rows", () => {
   const one = (
     workspace: CleanWs,
     info: PrInfo | null,
-    options: { git?: GitInfo; terminals?: TerminalInfo[]; health?: FeedHealth } = {},
+    options: { git?: GitInfo; terminals?: TerminalInfo[]; health?: FeedHealth; terminalsKnown?: string[] } = {},
   ) => {
     const { sections } = cleanupSections(
       cleanupInput(
@@ -413,7 +415,7 @@ describe("Cleanup rows", () => {
           gits: { [workspace.name]: options.git ?? clean },
           terminals: options.terminals ? { [workspace.name]: options.terminals } : {},
         },
-        { health: options.health },
+        { health: options.health, terminalsKnown: options.terminalsKnown },
       ),
       [],
     );
@@ -500,6 +502,16 @@ describe("Cleanup rows", () => {
     const young = ws("w", "docksnap", { createdAt: NOW - DAY });
     const { queue } = one(young, null, { git: git(false, 0, null, [script("dev", true)]) });
     expect(lineText(queue.line2)).toBe("1 script running · idle 1d · docksnap");
+    expect(queue.action).toBeNull();
+  });
+
+  it("Still running says terminals are unknown for a host it can't list them for, and offers no Kill", () => {
+    const young = ws("w", "docksnap", { createdAt: NOW - DAY });
+    const { queue } = one(young, null, {
+      git: git(false, 0, null, [script("dev", true, "t9")]),
+      terminalsKnown: [],
+    });
+    expect(lineText(queue.line2)).toBe("1 script running · terminals unknown · idle 1d · docksnap");
     expect(queue.action).toBeNull();
   });
 
