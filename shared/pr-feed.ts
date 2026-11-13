@@ -56,9 +56,12 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** The host went away under us; its status update unmounts the feed. Not a feed failure. */
-function hostGone(error: unknown): boolean {
-  return /Paseo host is disconnected|Unknown Paseo host/.test(
+/**
+ * The host went away or its connection was replaced; its status update unmounts the feed or
+ * the retry picks up the new connection. Not a feed failure.
+ */
+export function hostGone(error: unknown): boolean {
+  return /Paseo host is disconnected|Unknown Paseo host|Paseo client is released|Paseo connection changed; call getPaseoClient again|Subscription released/.test(
     errorText(error),
   );
 }

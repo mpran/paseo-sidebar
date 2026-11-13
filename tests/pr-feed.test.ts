@@ -6,6 +6,7 @@ import {
   type FeedQuery,
   type FeedSubscription,
   createHostFeedController,
+  hostGone,
 } from "../shared/pr-feed";
 
 const withPr = (id: string, number = 1, fields: Record<string, unknown> = {}) => ({
@@ -350,6 +351,30 @@ describe("host feed controller", () => {
     await flush();
     h.feed.dispose();
     expect(h.timers.every((timer) => timer.cleared)).toBe(true);
+  });
+
+  it("retries a host that went away without counting it as a failure", async () => {
+    const h = harness();
+    h.feed.start();
+    h.opens[0]?.result.reject(new Error("Paseo connection changed; call getPaseoClient again: mac"));
+    await flush();
+    expect(h.store.status().error).toBeNull();
+    expect(h.writes).not.toContain("setFailing:true");
+    expect(await h.tick()).toBe(2000);
+    expect(h.opens).toHaveLength(2);
+  });
+
+  it("recognises every way a host or its connection goes away", () => {
+    for (const message of [
+      "Paseo host is disconnected: mac",
+      "Unknown Paseo host: mac",
+      "Paseo client is released: mac",
+      "Paseo connection changed; call getPaseoClient again: mac",
+      "Subscription released",
+    ])
+      expect(hostGone(new Error(message))).toBe(true);
+    expect(hostGone(new Error("socket closed"))).toBe(false);
+    expect(hostGone("Subscription released")).toBe(true);
   });
 
   it("turns a throwing update into a failure", async () => {
