@@ -13,7 +13,7 @@ import {
   shipStrip,
 } from "../shared/ship";
 import type { WorkspaceInfo } from "../shared/tree";
-import type { SectionNode } from "../shared/views";
+import { type SectionNode, searchSections } from "../shared/views";
 import { HOUR, MIDNIGHT, input, key, ws } from "./fixtures";
 
 const pr = (fields: Partial<PrInfo> = {}): PrInfo => ({
@@ -564,6 +564,29 @@ describe("shipStrip and search", () => {
   it("matches failing check names", () => {
     const text = shipSearchText(new Map([[key("a"), pr({ failing: ["lint", "e2e"] })], [key("b"), pr()]]));
     expect(text).toEqual(new Map([[key("a"), "lint e2e"]]));
+  });
+});
+
+describe("Ship search end to end", () => {
+  it("finds a row by a failing check name, with the strip counting only what matches", () => {
+    const workspaces = [ws("a", "brain", { title: "Rates" }), ws("b", "brain", { title: "Labels" })];
+    const prs = {
+      a: pr({ ci: ci("failed", 1, 1), failing: ["e2e-checkout"] }),
+      b: pr({ ci: ci("failed", 1, 1), failing: ["lint"] }),
+    };
+    const data = shipInput(workspaces, { prs });
+    const { sections } = shipSections(data, null);
+    const search = (query: string) =>
+      searchSections(sections, query.split(" "), new Map(), data.index, new Map(), shipSearchText(data.prs));
+    const found = search("checkout");
+    expect(found.sections.flatMap((section) => section.children.map((node) => node.title))).toEqual(["Rates"]);
+    expect(found.firstWorkspace).toBe(key("a"));
+    expect(shipStrip(found.sections)).toBe("0 to merge · 0 to review · 1 blocked · 0 in flight");
+    // Terms AND across the row's fields: a check name and the title.
+    expect(search("lint labels").sections.flatMap((section) => section.children.map((node) => node.title))).toEqual([
+      "Labels",
+    ]);
+    expect(search("lint rates").sections).toEqual([]);
   });
 });
 
