@@ -10,6 +10,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { type AgentFeedStore, createAgentFeedStore, inboxBar } from "../shared/agent-feed";
 import {
   CLEANUP_FOOTER,
   type ArchivePress,
@@ -44,6 +45,15 @@ import {
 import { type DragSubject, dropVerdict } from "../shared/drop";
 import type { Size } from "../shared/geometry";
 import { shownRisk } from "../shared/git";
+import {
+  type InboxResult,
+  answerTarget,
+  inboxEmpty,
+  inboxFooter,
+  inboxSectionKey,
+  inboxSections,
+  inboxStrip,
+} from "../shared/inbox";
 import { type NavKey, POINTER_FOCUS_MS, focusFromKeyboard, navigate } from "../shared/keyboard";
 import {
   EMPTY_LAYOUT,
@@ -133,6 +143,7 @@ import { QueueEmpty, QueueFooter, Strip } from "./queues";
 import { Divider, EmptyRow, INDENT, Row, RowContext, type RowEnvironment, rowName } from "./rows";
 import { ClockContext, useMinuteClock } from "./use-clock";
 import { Toast, useViewToast } from "./toast";
+import { AgentFeed, AgentFeedBoundary, useAgentFeedBar, useAgentFeedData } from "./use-agent-feed";
 import { useAgentDetails, useAgentTitles, useEntities, useQueueFields } from "./use-entities";
 import { useLayout } from "./use-layout";
 import {
@@ -231,6 +242,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const paseo = usePaseo();
   const entities = useEntities();
   const [prStore] = useState(createPrFeedStore);
+  const [agentStore] = useState(createAgentFeedStore);
   const { settings, run } = useLayout(entities.liveProjectKeys);
   const editable = settings.status === "ready";
   // useSettings parses a new `values` object on every render; the revision tracks its content.
@@ -289,9 +301,12 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   }, []);
   // Ship and Cleanup sort by PR and git state, agents and the workspace kind.
   const sortsByFeed = mode === "ship" || mode === "cleanup" || bulkRuns > 0;
-  const feed = useFeedData(prStore, sortsByFeed);
+  // Inbox reads PRs for its Finished badges and agents for its requests.
+  const inboxOn = mode === "inbox";
+  const feed = useFeedData(prStore, sortsByFeed || inboxOn);
   const feedLoaded = useFeedLoaded(prStore, sortsByFeed);
-  const agentDetails = useAgentDetails(sortsByFeed);
+  const agentDetails = useAgentDetails(sortsByFeed || inboxOn);
+  const agentFeed = useAgentFeedData(agentStore, inboxOn);
   const queueFields = useQueueFields(sortsByFeed);
   const shipInput = useMemo<ShipInput>(
     () => ({
@@ -392,8 +407,42 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     lastCleanup.current = result;
     return result;
   }, [mode, cleanupInput, queueHold]);
+  const lastInbox = useRef<InboxResult | null>(null);
+  const inbox = useMemo(() => {
+    const result = inboxOn
+      ? inboxSections(
+          {
+            ...viewInput,
+            prs: feed.prs,
+            gits: feed.gits,
+            health: feed.health,
+            agents: agentDetails.agents,
+            feed: agentFeed.error ? null : agentFeed.agents,
+            ready: agentFeed.ready,
+          },
+          lastInbox.current,
+        )
+      : null;
+    lastInbox.current = result;
+    return result;
+  }, [
+    inboxOn,
+    viewInput,
+    feed.prs,
+    feed.gits,
+    feed.health,
+    agentDetails.agents,
+    agentFeed.error,
+    agentFeed.agents,
+    agentFeed.ready,
+  ]);
   const sections =
-    focus?.sections ?? groups ?? ship?.sections ?? cleanup?.sections ?? NO_SECTIONS;
+    focus?.sections ??
+    groups ??
+    ship?.sections ??
+    cleanup?.sections ??
+    inbox?.sections ??
+    NO_SECTIONS;
   const counts = useMemo(
     () =>
       prefs.folderStatus === "counts" && mode !== "open" && !queueMode
@@ -424,8 +473,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           ? shipSearchText(feed.prs)
           : mode === "cleanup"
             ? cleanup?.searchText
-            : undefined,
-    [mode, searching, feed.prs, cleanup?.searchText],
+            : mode === "inbox"
+              ? inbox?.searchText
+              : undefined,
+    [mode, searching, feed.prs, cleanup?.searchText, inbox?.searchText],
   );
   const sectionSearch = useMemo(() => {
     const result = searchSections(sections, terms, agentTitles, index, prText, extraText);
@@ -543,6 +594,15 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
   /** Workspaces whose row action is running: spinner, buttons disabled. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  /**
+   * Request rows answered from here, by row key: the pressed button and whether its call
+   * resolved. Their buttons stay disabled until the feed drops the request.
+   */
+  const [answering, setAnswering] = useState<
+    ReadonlyMap<string, { agentKey: string; requestId: string; index: number; done: boolean }>
+  >(new Map());
+  /** The workspace Answer in Ship asked Inbox to reveal, once Inbox has its rows. */
+  const [answerReveal, setAnswerReveal] = useState<string | null>(null);
   /** The view switcher or Display menu. */
   const [choice, setChoice] = useState<{
     kind: "mode" | "display";
@@ -965,6 +1025,19 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     return () => clearTimeout(timer);
   }, [rowByKey, scrollToRow]);
 
+  // An answered request's buttons re-enable only if it comes back; forget it once it's gone.
+  useEffect(() => {
+    const stale = [...answering].filter(
+      ([, answer]) => answer.done && !agentStore.hasRequest(answer.agentKey, answer.requestId),
+    );
+    if (stale.length === 0) return;
+    setAnswering((current) => {
+      const next = new Map(current);
+      for (const [key] of stale) next.delete(key);
+      return next;
+    });
+  }, [answering, agentFeed.agents, agentStore]);
+
   useEffect(() => {
     if (flash === null) return;
     const timer = setTimeout(() => setFlash(null), FLASH_MS);
@@ -995,6 +1068,35 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     },
     [show, switchMode, expand, focusSoon],
   );
+
+  /** Ship's Answer: Inbox, Requests open, that workspace's first request row revealed. */
+  const answerInInbox = useCallback(
+    (workspaceKey: string) => {
+      setQuery("");
+      for (const id of ["requests", "chat", "needs"] as const) {
+        const key = inboxSectionKey(id);
+        if (headerCollapsed(key, collapsed, opened)) setCollapsed(key, false);
+      }
+      setAnswerReveal(workspaceKey);
+      switchMode("inbox");
+    },
+    [collapsed, opened, setCollapsed, switchMode],
+  );
+  useEffect(() => {
+    if (answerReveal === null) return;
+    // Left Inbox before its rows arrived.
+    if (mode !== "inbox") {
+      setAnswerReveal(null);
+      return;
+    }
+    if (!inbox || inbox.loading) return;
+    setAnswerReveal(null);
+    const target = answerTarget(inbox.sections, answerReveal);
+    if (target === null) return;
+    setFlash(target);
+    pendingScroll.current = target;
+    focusSoon(target);
+  }, [answerReveal, mode, inbox, focusSoon]);
 
   // ---------------------------------------------------------------- view switcher and Display
 
@@ -1313,11 +1415,57 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     navigation.openWorkspace(ref);
   };
 
+  /** Opens an agent; without its ref, its workspace. */
+  const openAgent = (agentKey: string, workspaceKey: string) => {
+    const ref = agentDetails.refs.get(agentKey);
+    if (ref) navigation.openAgent(ref);
+    else openWorkspace(workspaceKey);
+  };
+
+  /**
+   * Answers a request on an explicit press only. One the feed no longer lists gets no call; a
+   * failure re-enables the buttons.
+   */
+  const respond = (rowKey: string, action: Extract<QueueAction, { id: "respond" }>, index: number) => {
+    if (answering.has(rowKey)) return;
+    if (!agentStore.hasRequest(action.agentKey, action.requestId)) {
+      show({ message: "Already answered" });
+      return;
+    }
+    const ref = agentDetails.refs.get(action.agentKey);
+    if (!ref) {
+      show({ message: "Couldn’t answer: the agent isn’t available any more", error: true });
+      return;
+    }
+    const answer = { agentKey: action.agentKey, requestId: action.requestId, index };
+    setAnswering((current) => new Map(current).set(rowKey, { ...answer, done: false }));
+    let call: Promise<void>;
+    try {
+      call = paseo.agents
+        .ref(ref)
+        .respondToPermission({ requestId: action.requestId, response: action.response });
+    } catch (error) {
+      call = Promise.reject(error);
+    }
+    call.then(
+      () => setAnswering((current) => new Map(current).set(rowKey, { ...answer, done: true })),
+      (error: unknown) => {
+        setAnswering((current) => {
+          const next = new Map(current);
+          next.delete(rowKey);
+          return next;
+        });
+        show({ message: `Couldn’t answer: ${message(error)}`, error: true });
+      },
+    );
+  };
+
   const handlers = {
     press(row: NodeRow) {
       setFocusedKey(row.key);
-      if (row.kind === "workspace") openWorkspace(row.node.workspaceKey);
-      else setRowExpanded(row.key, !row.expanded);
+      if (row.kind !== "workspace") setRowExpanded(row.key, !row.expanded);
+      else if (row.node.queue?.opensAgent) openAgent(row.node.queue.opensAgent, row.node.workspaceKey);
+      else openWorkspace(row.node.workspaceKey);
     },
     action(row: NodeRow, action: QueueAction) {
       setFocusedKey(row.key);
@@ -1331,10 +1479,17 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         case "openPr":
           openPr(action.url);
           return;
-        // Answer opens the workspace until Inbox can show the request.
         case "review":
-        case "answer":
           openWorkspace(workspace.workspaceKey);
+          return;
+        case "answer":
+          answerInInbox(workspace.workspaceKey);
+          return;
+        case "openAgent":
+          openAgent(action.agentKey, workspace.workspaceKey);
+          return;
+        case "respond":
+          respond(row.key, action, workspace.queue?.actions?.indexOf(action) ?? -1);
           return;
         case "prompt": {
           setMenu(null);
@@ -1600,7 +1755,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     const agent = details.agents.find((item) => item.key === current.agentKey);
     const workspace = workspaceByKey.get(current.workspaceKey);
     // A send clears pending permissions; one that arrived while typing is answered first.
-    if (workspace && needsAnswer(workspace.indicator, agent ?? null))
+    const waiting = (agentStore.agents().get(current.agentKey)?.requests.length ?? 0) > 0;
+    if (waiting || (workspace && needsAnswer(workspace.indicator, agent ?? null)))
       throw new Error("the agent is waiting on a request. Open the workspace to answer it.");
     const running = agent?.status === "running";
     const last = attempt.current?.composerId === current.id ? attempt.current.attempt : null;
@@ -1627,7 +1783,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   // The composer follows its workspace's row as it moves between sections. On desktop it closes
   // once no row shows it (archived, filtered out, collapsed); the sheet on touch needs no row.
   const composerRow = composer
-    ? nodeRows.find((row) => row.kind === "workspace" && row.node.workspaceKey === composer.workspaceKey)
+    ? (rowByKey.get(composer.rowKey) ??
+      nodeRows.find((row) => row.kind === "workspace" && row.node.workspaceKey === composer.workspaceKey))
     : undefined;
   const composerGone =
     composer !== null && (touch ? !workspaceByKey.has(composer.workspaceKey) : !composerRow);
@@ -1730,6 +1887,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         }
         flash={flash === row.key}
         busy={busy.has(row.kind === "workspace" ? row.node.workspaceKey : row.key)}
+        answering={answering.get(row.key) ?? null}
         editor={
           editing ? (
             <InlineName
@@ -1753,6 +1911,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     const notice = cleanupNotice(cleanup.unavailable);
     renderedRows.push(<QueueEmpty key="notice" title={notice.title} body={notice.body} theme={theme} />);
   }
+  // Requests and Asked in chat wait for the agent feed; Failed and Finished render meanwhile.
+  if (inbox?.loading)
+    renderedRows.push(<EmptyRow key="loading" depth={0} label="Loading requests…" theme={theme} />);
   for (const row of sectionRows) renderRow(row);
   if (mode === "focus" && sectionRows.length > 0 && treeRows.length > 0)
     renderedRows.push(<Divider key="divider" label="Folders" theme={theme} />);
@@ -1771,18 +1932,25 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       const empty = cleanupEmpty(searching);
       renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
     }
+  } else if (inbox && rows.length === 0 && !inbox.loading) {
+    const empty = inboxEmpty({ searching, working: inbox.working });
+    renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
   } else if (searching && rows.length === 0)
     renderedRows.push(<EmptyRow key="no-matches" depth={0} label="No matches" theme={theme} />);
   else if (mode === "open" && rows.length === 0)
     renderedRows.push(<EmptyRow key="none-open" depth={0} label="No open workspaces" theme={theme} />);
   if (cleanup) renderedRows.push(<QueueFooter key="footer" text={CLEANUP_FOOTER} theme={theme} />);
-  // Counts follow the search; Ship and Cleanup show none while the data they sort by is missing.
+  const inboxNote = inbox && !inbox.loading ? inboxFooter(sectionSearch.sections, inbox.working) : null;
+  if (inboxNote) renderedRows.push(<QueueFooter key="footer" text={inboxNote} theme={theme} />);
+  // Counts follow the search; Ship, Cleanup and Inbox show none while their data is missing.
   const stripText =
     ship && !ship.unavailable
       ? shipStrip(sectionSearch.sections)
       : cleanup && !cleanup.unavailable && feedLoaded
         ? cleanupStrip(sectionSearch.sections)
-        : "";
+        : inbox && !inbox.loading
+          ? inboxStrip(sectionSearch.sections, now)
+          : "";
 
   const menuRow = menu ? rowByKey.get(menu.key) : undefined;
   const menuPr = usePrFrom(prStore, menuRow?.kind === "workspace" ? menuRow.node.workspaceKey : null);
@@ -2117,8 +2285,15 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         <PrFeed store={prStore} />
       </PrFeedBoundary>
       {terminals.feeds}
+      {inboxOn ? (
+        <AgentFeedBoundary store={agentStore}>
+          <AgentFeed store={agentStore} />
+        </AgentFeedBoundary>
+      ) : null}
       <FeedBar
         store={prStore}
+        agentStore={agentStore}
+        inbox={inboxOn}
         order={queueMode ? QUEUE_BAR_ORDER[mode as keyof typeof QUEUE_BAR_ORDER] : null}
         theme={theme}
         compact={compact}
@@ -2221,6 +2396,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                       ? "Open workspaces"
                       : mode === "ship"
                         ? "Pull requests to ship"
+                        : mode === "inbox"
+                          ? "Requests waiting on you"
                         : mode === "cleanup"
                           ? "Workspaces to clean up"
                           : "Folders and projects"
@@ -2343,11 +2520,16 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
  */
 function FeedBar({
   store,
+  agentStore,
+  inbox,
   order,
   theme,
   compact,
 }: {
   store: PrFeedStore;
+  agentStore: AgentFeedStore;
+  /** Inbox shows the agent feed's error first. */
+  inbox: boolean;
   /** A queue mode's error order; null for Folders, Focus and All open and their two texts. */
   order: readonly WorkspaceFeedError[] | null;
   theme: PluginSidebarViewProps["theme"];
@@ -2355,8 +2537,11 @@ function FeedBar({
 }) {
   const viewError = useFeedBar(store);
   const queueError = useFeedBarFor(store, order ?? NO_ORDER);
-  const text =
-    order === null
+  const agentError = useAgentFeedBar(agentStore, inbox);
+  const inboxText = inbox ? inboxBar(agentError, queueError) : null;
+  const text = inbox
+    ? inboxText?.text
+    : order === null
       ? viewError && FEED_MESSAGES[viewError]
       : queueError && QUEUE_FEED_MESSAGES[queueError];
   if (!text) return null;
@@ -2390,7 +2575,13 @@ function FeedBar({
         accessibilityRole="button"
         accessibilityLabel="Dismiss"
         hitSlop={6}
-        onPress={() => (order === null ? store.dismiss() : store.dismiss(order))}
+        onPress={() =>
+          inboxText?.feed === "agent"
+            ? agentStore.dismiss()
+            : order === null
+              ? store.dismiss()
+              : store.dismiss(order)
+        }
         style={(state) => ({
           width: compact ? 28 : 16,
           height: compact ? 28 : 16,

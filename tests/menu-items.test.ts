@@ -148,9 +148,23 @@ describe("modeMenu", () => {
       " All open",
       "—",
       "# Queues",
+      " Inbox",
       " Ship",
       " Cleanup",
     ]);
+  });
+
+  it("offers Inbox with its icon and hint", () => {
+    expect(modeMenu("inbox").at(-3)).toEqual({
+      type: "choice",
+      label: "Inbox",
+      hint: "Requests waiting on you, answer in place",
+      icon: "Check",
+      checked: true,
+      set: { mode: "inbox" },
+    });
+    expect(modeMenu("folders").at(-3)).toMatchObject({ icon: "Inbox", checked: false });
+    expect(modeLabel("inbox")).toEqual({ label: "Inbox", icon: "Inbox" });
   });
 
   it("offers Cleanup with its icon and hint", () => {
@@ -180,7 +194,7 @@ describe("modeMenu", () => {
 
   it("leaves out queues this build hasn't built", () => {
     const labels = summary(modeMenu("folders"));
-    for (const label of ["Inbox", "Runs", "Catch up"])
+    for (const label of ["Runs", "Catch up"])
       expect(labels).not.toContain(` ${label}`);
   });
 
@@ -242,6 +256,12 @@ describe("displayMenu", () => {
       "*Comfortable",
       " Compact",
     ]);
+    expect(summary(displayMenu(prefs({ mode: "inbox" }), false))).toEqual([
+      "# Density",
+      "*Comfortable",
+      " Compact",
+    ]);
+    expect(displayMenu(prefs({ mode: "inbox" }), true)).toEqual([]);
   });
 
   it("is empty in Ship on touch, so the Display button hides", () => {

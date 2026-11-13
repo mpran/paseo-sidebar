@@ -13,7 +13,8 @@ describe("view modes", () => {
       expect(viewSettings.schema.parse({ mode })).toStrictEqual({ mode });
   });
 
-  it("opens Ship and Cleanup when saved", () => {
+  it("opens Inbox, Ship and Cleanup when saved", () => {
+    expect(viewPrefs({ mode: "inbox" }).mode).toBe("inbox");
     expect(viewPrefs({ mode: "ship" }).mode).toBe("ship");
     expect(viewPrefs({ mode: "cleanup" }).mode).toBe("cleanup");
   });
@@ -21,7 +22,7 @@ describe("view modes", () => {
   it("opens Folders for a mode this build doesn't know or hasn't built", () => {
     expect(viewSettings.schema.parse({ mode: "kanban" })).toStrictEqual({});
     expect(viewPrefs(viewSettings.schema.parse({ mode: "kanban" })).mode).toBe("folders");
-    for (const mode of ["inbox", "runs", "catchup"] as const)
+    for (const mode of ["runs", "catchup"] as const)
       expect(viewPrefs({ mode }).mode).toBe("folders");
   });
 });
