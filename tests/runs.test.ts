@@ -510,6 +510,18 @@ describe("Archive run", () => {
       expect(ok(runsInput(finished(), coordinatorAgents, { health: { pr: true, git: false } }), "w1")).toBe(false);
     });
 
+    it("refuses a worker once the coordinator is working again", () => {
+      const working = finished().map((item) => (item.key === key("r") ? { ...item, indicator: "running" as const } : item));
+      for (const id of ["r", "w1", "w2", "s1"]) expect(ok(runsInput(working, coordinatorAgents), id)).toBe(false);
+    });
+
+    it("refuses every target once the run is no longer finished: a worker busy anywhere, or the run gone", () => {
+      const busy = finished().map((item) => (item.key === key("s1") ? { ...item, indicator: "running" as const } : item));
+      expect(ok(runsInput(busy, coordinatorAgents), "w1")).toBe(false);
+      const unlisted = finished().filter((item) => item.key !== key("r"));
+      expect(ok(runsInput(unlisted, coordinatorAgents), "w1")).toBe(false);
+    });
+
     it("still passes the run last, once its members are archiving", () => {
       const archiving = finished().map((item) => (item.key === key("r") ? item : { ...item, archiving: true }));
       expect(ok(runsInput(archiving, coordinatorAgents), "r")).toBe(true);

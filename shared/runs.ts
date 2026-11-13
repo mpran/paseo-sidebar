@@ -705,13 +705,17 @@ export function runArchivePlan(rootKey: string, input: RunsInput): RunArchivePla
 }
 
 /**
- * One Archive run target at its turn, on current data: the feed is loaded and healthy; it is
- * listed, done, unpinned and holds nothing; it is the run or still below it; and no worker below
- * it is busy. Anything else is skipped.
+ * One Archive run target at its turn, on current data: the run is still finished (listed, done,
+ * no worker in it busy); the feed is loaded and healthy; the target is listed, done, unpinned and
+ * holds nothing; it is the run or still below it; and no worker below it is busy. Anything else
+ * is skipped.
  */
 export function runArchiveStillOk(workspaceKey: string, rootKey: string, input: RunsInput): boolean {
   if (!feedReady(workspaceKey, input)) return false;
   const workspaces = activeWorkspaces(input);
+  const live = liveCoordinators(workspaces, input.coordinators);
+  const root = workspaces.find((item) => item.key === rootKey);
+  if (!root || root.indicator !== "done" || live.has(rootKey)) return false;
   const workspace = workspaces.find((item) => item.key === workspaceKey);
   if (!workspace || workspace.indicator !== "done" || keptFor(input, workspace) !== null) return false;
   if (workspaceKey !== rootKey) {
@@ -723,7 +727,7 @@ export function runArchiveStillOk(workspaceKey: string, rootKey: string, input: 
     }
     if (above !== rootKey) return false;
   }
-  return !liveCoordinators(workspaces, input.coordinators).has(workspaceKey);
+  return !live.has(workspaceKey);
 }
 
 // ------------------------------------------------------------------ strip, footer, empty
