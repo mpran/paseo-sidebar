@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   type CleanupInput,
+  archiveSkippedToast,
   type TerminalInfo,
   archiveAllTargets,
   bulkArchiveToast,
@@ -789,6 +790,15 @@ describe("runKills and killToast", () => {
   it("says none died when every kill fails", () => {
     expect(killToast({ killed: 0, total: 2, error: "connection lost" })).toEqual({
       message: "Couldn’t kill terminals: connection lost",
+      error: true,
+    });
+  });
+});
+
+describe("archiveSkippedToast", () => {
+  it("says a single archive didn't run because the row changed", () => {
+    expect(archiveSkippedToast("Fix login")).toEqual({
+      message: "Didn’t archive “Fix login”: it changed. Check it and try again.",
       error: true,
     });
   });

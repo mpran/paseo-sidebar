@@ -622,3 +622,8 @@ export function killToast(outcome: KillOutcome): { message: string; error: boole
   if (killed === 0) return { message: `Couldn’t kill terminals: ${error}`, error: true };
   return { message: `Killed ${killed} of ${total} terminals. ${error}`, error: true };
 }
+
+/** A single Archive whose row left its section between the press and the confirm. */
+export function archiveSkippedToast(name: string): { message: string; error: boolean } {
+  return { message: `Didn’t archive “${name}”: it changed. Check it and try again.`, error: true };
+}
