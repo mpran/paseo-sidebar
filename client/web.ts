@@ -114,6 +114,15 @@ export function keyDownProps(handle: (event: KeyInput) => void): object {
   };
 }
 
+/**
+ * Props for a scroll view that call `onWheel` when the user scrolls with a wheel or trackpad.
+ * Unlike `onScroll`, a scroll the content's own resizing causes doesn't fire it.
+ */
+export function wheelProps(onWheel: () => void): object {
+  if (!isWeb) return {};
+  return { onWheel };
+}
+
 /** The browser's hover tooltip on a view's DOM node; null removes it. No-op on native. */
 export function setTooltip(node: unknown, text: string | null): void {
   const element = asNode(node);

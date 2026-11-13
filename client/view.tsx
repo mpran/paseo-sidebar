@@ -54,6 +54,21 @@ import {
   inboxSections,
   inboxStrip,
 } from "../shared/inbox";
+import {
+  type Answer,
+  type Answers,
+  CONFIRM_TOAST,
+  type FeedLookup,
+  NO_ANSWERS,
+  armReveal,
+  dropReveal,
+  leaveInbox,
+  nextCheck,
+  press,
+  rejected,
+  resolved,
+  settle,
+} from "../shared/inbox-answers";
 import { type NavKey, POINTER_FOCUS_MS, focusFromKeyboard, navigate } from "../shared/keyboard";
 import {
   EMPTY_LAYOUT,
@@ -170,6 +185,7 @@ import {
   watchDragEnd,
   watchFindShortcut,
   watchPointerDown,
+  wheelProps,
 } from "./web";
 
 type NodeRow = Exclude<TreeRow, { kind: "empty" }>;
@@ -230,6 +246,11 @@ const GROUP_LABELS: Record<GroupBy, string> = {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** What a request row's buttons show: the pressed one spins until its call resolves. */
+function answeringOf(answer: Answer | undefined): { index: number; done: boolean } | null {
+  return answer ? { index: answer.index, done: answer.doneAt !== null } : null;
 }
 
 function quoted(name: string): string {
@@ -407,6 +428,17 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     lastCleanup.current = result;
     return result;
   }, [mode, cleanupInput, queueHold]);
+  /**
+   * Request rows answered from here and Ship's Answer reveal. The ref changes synchronously, so
+   * two presses before a commit can't both call; the state re-renders.
+   */
+  const [answers, setAnswersState] = useState<Answers>(NO_ANSWERS);
+  const answersRef = useRef(answers);
+  const setAnswers = useCallback((next: Answers) => {
+    if (next === answersRef.current) return;
+    answersRef.current = next;
+    setAnswersState(next);
+  }, []);
   const lastInbox = useRef<InboxResult | null>(null);
   const inbox = useMemo(() => {
     const result = inboxOn
@@ -594,15 +626,6 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
   /** Workspaces whose row action is running: spinner, buttons disabled. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
-  /**
-   * Request rows answered from here, by row key: the pressed button and whether its call
-   * resolved. Their buttons stay disabled until the feed drops the request.
-   */
-  const [answering, setAnswering] = useState<
-    ReadonlyMap<string, { agentKey: string; requestId: string; index: number; done: boolean }>
-  >(new Map());
-  /** The workspace Answer in Ship asked Inbox to reveal, once Inbox has its rows. */
-  const [answerReveal, setAnswerReveal] = useState<string | null>(null);
   /** The view switcher or Display menu. */
   const [choice, setChoice] = useState<{
     kind: "mode" | "display";
@@ -997,9 +1020,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       setComposer(null);
       draft.current = null;
       setFocusedKey(null);
+      setAnswers(dropReveal(answersRef.current));
       setPrefs({ mode: next });
     },
-    [setPrefs],
+    [setPrefs, setAnswers],
   );
 
   /** Native ScrollViews don't follow focus; scroll the row into view ourselves. */
@@ -1025,18 +1049,37 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     return () => clearTimeout(timer);
   }, [rowByKey, scrollToRow]);
 
-  // An answered request's buttons re-enable only if it comes back; forget it once it's gone.
+  const workspaceByKeyRef = useRef(workspaceByKey);
+  workspaceByKeyRef.current = workspaceByKey;
+  const feedLookup = useMemo<FeedLookup>(
+    () => ({
+      hasRequest: (agentKey, requestId) => agentStore.hasRequest(agentKey, requestId),
+      indicator: (workspaceKey) => workspaceByKeyRef.current.get(workspaceKey)?.indicator ?? null,
+    }),
+    [agentStore],
+  );
+  // Leaving Inbox forgets its answers and the reveal, and their timers with them.
   useEffect(() => {
-    const stale = [...answering].filter(
-      ([, answer]) => answer.done && !agentStore.hasRequest(answer.agentKey, answer.requestId),
-    );
-    if (stale.length === 0) return;
-    setAnswering((current) => {
-      const next = new Map(current);
-      for (const [key] of stale) next.delete(key);
-      return next;
-    });
-  }, [answering, agentFeed.agents, agentStore]);
+    if (!inboxOn) setAnswers(leaveInbox(answersRef.current));
+  }, [inboxOn, setAnswers]);
+  // Answered rows clear once the feed catches up, or time out; the reveal expires.
+  useEffect(() => {
+    if (!inboxOn) return;
+    const run = () => {
+      const result = settle(answersRef.current, feedLookup, Date.now());
+      setAnswers(result.answers);
+      if (result.timedOut.length > 0) show({ message: CONFIRM_TOAST, error: true });
+    };
+    run();
+    const at = nextCheck(answersRef.current);
+    if (at === null) return;
+    const timer = setTimeout(run, Math.max(0, at - Date.now()));
+    return () => clearTimeout(timer);
+  }, [inboxOn, answers, agentFeed.agents, entities.workspaces, feedLookup, setAnswers, show]);
+  const dropAnswerReveal = useCallback(
+    () => setAnswers(dropReveal(answersRef.current)),
+    [setAnswers],
+  );
 
   useEffect(() => {
     if (flash === null) return;
@@ -1077,26 +1120,27 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         const key = inboxSectionKey(id);
         if (headerCollapsed(key, collapsed, opened)) setCollapsed(key, false);
       }
-      setAnswerReveal(workspaceKey);
       switchMode("inbox");
+      setAnswers(armReveal(answersRef.current, workspaceKey, Date.now()));
     },
-    [collapsed, opened, setCollapsed, switchMode],
+    [collapsed, opened, setCollapsed, switchMode, setAnswers],
   );
+  const answerReveal = answers.reveal?.workspaceKey ?? null;
   useEffect(() => {
     if (answerReveal === null) return;
     // Left Inbox before its rows arrived.
     if (mode !== "inbox") {
-      setAnswerReveal(null);
+      dropAnswerReveal();
       return;
     }
     if (!inbox || inbox.loading) return;
-    setAnswerReveal(null);
+    dropAnswerReveal();
     const target = answerTarget(inbox.sections, answerReveal);
     if (target === null) return;
     setFlash(target);
     pendingScroll.current = target;
     focusSoon(target);
-  }, [answerReveal, mode, inbox, focusSoon]);
+  }, [answerReveal, mode, inbox, focusSoon, dropAnswerReveal]);
 
   // ---------------------------------------------------------------- view switcher and Display
 
@@ -1426,9 +1470,20 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
    * Answers a request on an explicit press only. One the feed no longer lists gets no call; a
    * failure re-enables the buttons.
    */
-  const respond = (rowKey: string, action: Extract<QueueAction, { id: "respond" }>, index: number) => {
-    if (answering.has(rowKey)) return;
-    if (!agentStore.hasRequest(action.agentKey, action.requestId)) {
+  const respond = (
+    rowKey: string,
+    workspaceKey: string,
+    action: Extract<QueueAction, { id: "respond" }>,
+    index: number,
+  ) => {
+    const pressed = press(
+      answersRef.current,
+      rowKey,
+      { agentKey: action.agentKey, requestId: action.requestId, workspaceKey, index },
+      feedLookup,
+    );
+    if (pressed.outcome === "busy") return;
+    if (pressed.outcome === "gone") {
       show({ message: "Already answered" });
       return;
     }
@@ -1437,8 +1492,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       show({ message: "Couldn’t answer: the agent isn’t available any more", error: true });
       return;
     }
-    const answer = { agentKey: action.agentKey, requestId: action.requestId, index };
-    setAnswering((current) => new Map(current).set(rowKey, { ...answer, done: false }));
+    setAnswers(pressed.answers);
     let call: Promise<void>;
     try {
       call = paseo.agents
@@ -1448,13 +1502,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       call = Promise.reject(error);
     }
     call.then(
-      () => setAnswering((current) => new Map(current).set(rowKey, { ...answer, done: true })),
+      () => setAnswers(resolved(answersRef.current, rowKey, Date.now())),
       (error: unknown) => {
-        setAnswering((current) => {
-          const next = new Map(current);
-          next.delete(rowKey);
-          return next;
-        });
+        setAnswers(rejected(answersRef.current, rowKey));
         show({ message: `Couldn’t answer: ${message(error)}`, error: true });
       },
     );
@@ -1489,7 +1539,12 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           openAgent(action.agentKey, workspace.workspaceKey);
           return;
         case "respond":
-          respond(row.key, action, workspace.queue?.actions?.indexOf(action) ?? -1);
+          respond(
+            row.key,
+            workspace.workspaceKey,
+            action,
+            workspace.queue?.actions?.indexOf(action) ?? -1,
+          );
           return;
         case "prompt": {
           setMenu(null);
@@ -1887,7 +1942,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         }
         flash={flash === row.key}
         busy={busy.has(row.kind === "workspace" ? row.node.workspaceKey : row.key)}
-        answering={answering.get(row.key) ?? null}
+        answering={answeringOf(answers.rows.get(row.key))}
         editor={
           editing ? (
             <InlineName
@@ -2317,7 +2372,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         <TextInput
           ref={searchInput}
           value={query}
-          onChangeText={setQuery}
+          onChangeText={(text) => {
+            dropAnswerReveal();
+            setQuery(text);
+          }}
           placeholder="Search"
           placeholderTextColor={muted}
           accessibilityLabel="Search folders, projects, workspaces and agents"
@@ -2377,6 +2435,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           style={{ flex: 1 }}
           contentContainerStyle={{ flexGrow: 1, paddingTop: 2, paddingHorizontal: 4, paddingBottom: 8 }}
           scrollEventThrottle={16}
+          onScrollBeginDrag={dropAnswerReveal}
+          {...wheelProps(dropAnswerReveal)}
           onScroll={() => {
             if (menu) closeMenu();
             if (picker && !touch) closePicker();
