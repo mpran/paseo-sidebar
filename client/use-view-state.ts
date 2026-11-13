@@ -19,11 +19,13 @@ const RETRY_DELAY_MS = 150;
  * The device `view` document: expanded rows, collapsed and opened section headers, the view mode
  * and the Display choices. Until a field changes the stored document (or its default) decides; after
  * that, this session's value is the source of truth. Changes save together with a 300 ms
- * debounce, the whole document at once so no field overwrites another. If the device document
- * can't be read, everything stays in memory.
+ * debounce, the whole document at once so no field overwrites another, after `prune`. If the
+ * device document can't be read, everything stays in memory.
  */
-export function useViewState(layout: Layout) {
+export function useViewState(layout: Layout, prune: (state: ViewState) => ViewState = (state) => state) {
   const settings = useSettings(viewSettings);
+  const pruneRef = useRef(prune);
+  pruneRef.current = prune;
   const [local, setLocal] = useState<ViewState>({});
   const latest = useRef(settings);
   latest.current = settings;
@@ -81,7 +83,7 @@ export function useViewState(layout: Layout) {
         if (state.status !== "ready" && state.status !== "invalid") return;
         const stored = state.status === "ready" ? state.values : {};
         const saved = await state
-          .save(mergeViewPatch(stored, patch), state.revision)
+          .save(pruneRef.current(mergeViewPatch(stored, patch)), state.revision)
           .catch(() => false);
         if (saved) {
           if (pending.current === patch) pending.current = null;
@@ -134,8 +136,8 @@ export function useViewState(layout: Layout) {
   );
   /** Default-open headers record a close in `collapsed`; default-collapsed ones an open in `opened`. */
   const setCollapsed = useCallback(
-    (key: string, value: boolean) => {
-      const next = setHeaderCollapsed(headers.current, key, value);
+    (key: string, value: boolean, defaultCollapsed?: boolean) => {
+      const next = setHeaderCollapsed(headers.current, key, value, defaultCollapsed);
       headers.current = next;
       update(next);
     },

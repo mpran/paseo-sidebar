@@ -150,12 +150,13 @@ describe("modeMenu", () => {
       "# Queues",
       " Inbox",
       " Ship",
+      " Runs",
       " Cleanup",
     ]);
   });
 
   it("offers Inbox with its icon and hint", () => {
-    expect(modeMenu("inbox").at(-3)).toEqual({
+    expect(modeMenu("inbox").at(-4)).toEqual({
       type: "choice",
       label: "Inbox",
       hint: "Requests waiting on you, answer in place",
@@ -163,7 +164,7 @@ describe("modeMenu", () => {
       checked: true,
       set: { mode: "inbox" },
     });
-    expect(modeMenu("folders").at(-3)).toMatchObject({ icon: "Inbox", checked: false });
+    expect(modeMenu("folders").at(-4)).toMatchObject({ icon: "Inbox", checked: false });
     expect(modeLabel("inbox")).toEqual({ label: "Inbox", icon: "Inbox" });
   });
 
@@ -179,8 +180,21 @@ describe("modeMenu", () => {
     expect(modeLabel("cleanup")).toEqual({ label: "Cleanup", icon: "Archive" });
   });
 
+  it("offers Runs between Ship and Cleanup with its icon and hint", () => {
+    expect(modeMenu("runs").at(-2)).toEqual({
+      type: "choice",
+      label: "Runs",
+      hint: "Coordinator runs: progress and the worker holding each up",
+      icon: "Check",
+      checked: true,
+      set: { mode: "runs" },
+    });
+    expect(modeMenu("folders").at(-3)).toMatchObject({ label: "Ship" });
+    expect(modeLabel("runs")).toEqual({ label: "Runs", icon: "Workflow" });
+  });
+
   it("offers Ship with its icon and hint, and checks it when current", () => {
-    expect(modeMenu("ship").at(-2)).toEqual({
+    expect(modeMenu("ship").at(-3)).toEqual({
       type: "choice",
       label: "Ship",
       hint: "PRs by what stands between them and merge",
@@ -188,14 +202,13 @@ describe("modeMenu", () => {
       checked: true,
       set: { mode: "ship" },
     });
-    expect(modeMenu("folders").at(-2)).toMatchObject({ icon: "GitMerge", checked: false });
+    expect(modeMenu("folders").at(-3)).toMatchObject({ icon: "GitMerge", checked: false });
     expect(modeLabel("ship")).toEqual({ label: "Ship", icon: "GitMerge" });
   });
 
   it("leaves out queues this build hasn't built", () => {
     const labels = summary(modeMenu("folders"));
-    for (const label of ["Runs", "Catch up"])
-      expect(labels).not.toContain(` ${label}`);
+    expect(labels).not.toContain(" Catch up");
   });
 
   it("swaps the current mode's icon for a check and sets the mode", () => {

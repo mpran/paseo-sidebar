@@ -38,6 +38,7 @@ import {
   archiveAllConfirmation,
   archiveConfirmation,
   archiveConfirmationFor,
+  archiveRunConfirmation,
   branchDeletedConfirmation,
   deleteFolderConfirmation,
   killConfirmation,
@@ -107,6 +108,18 @@ import {
   sentMessage,
 } from "../shared/prompts";
 import type { KillTarget, QueueAction, QueueHold } from "../shared/queues";
+import {
+  type RunsResult,
+  captureRunsHold,
+  flattenRuns,
+  runArchivePlan,
+  runArchiveStillOk,
+  runsEmpty,
+  runsFoldsToOpen,
+  runsFooter,
+  runsSections,
+  runsStrip,
+} from "../shared/runs";
 import { searchTerms, searchTree, withOverrides } from "../shared/search";
 import {
   type ShipInput,
@@ -146,8 +159,10 @@ import {
   nextHold,
   openCount,
   openGroups,
+  pruneViewKeys,
   revealPath,
   searchSections,
+  startsCollapsed,
   statusCounts,
   titleOf,
 } from "../shared/views";
@@ -237,6 +252,7 @@ const NO_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 const NO_ROWS: TreeRow[] = [];
 const NO_SECTIONS: SectionNode[] = [];
 const NO_ORDER: readonly WorkspaceFeedError[] = [];
+const NO_KEYS: ReadonlySet<string> = new Set();
 const FLASH_MS = 1600;
 const GROUP_LABELS: Record<GroupBy, string> = {
   folder: "Folder",
@@ -266,6 +282,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const [prStore] = useState(createPrFeedStore);
   const [agentStore] = useState(createAgentFeedStore);
   const { settings, run } = useLayout(entities.liveProjectKeys);
+  const entitiesRef = useRef(entities);
+  entitiesRef.current = entities;
   const editable = settings.status === "ready";
   // useSettings parses a new `values` object on every render; the revision tracks its content.
   const revision = settings.status === "ready" ? settings.revision : null;
@@ -283,7 +301,14 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     prefs,
     setPrefs,
     ready: viewReady,
-  } = useViewState(layout);
+  } = useViewState(layout, (state) =>
+    // Runs keys of workspaces a loaded host no longer lists go on every save.
+    pruneViewKeys(
+      state,
+      new Set(entitiesRef.current.workspaces.map((workspace) => workspace.key)),
+      prStore.loaded,
+    ),
+  );
   const mode = prefs.mode;
   const queueMode = isQueueMode(mode);
   const dense = prefs.density === "compact" && !touch;
@@ -321,8 +346,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       mounted.current = false;
     };
   }, []);
-  // Ship and Cleanup sort by PR and git state, agents and the workspace kind.
-  const sortsByFeed = mode === "ship" || mode === "cleanup" || bulkRuns > 0;
+  // Ship and Cleanup sort by PR and git state, agents and the workspace kind; Runs reads PRs, git
+  // and agents.
+  const sortsByFeed = mode === "ship" || mode === "cleanup" || mode === "runs" || bulkRuns > 0;
   // Inbox reads PRs for its Finished badges and agents for its requests.
   const inboxOn = mode === "inbox";
   const feed = useFeedData(prStore, sortsByFeed || inboxOn);
@@ -387,6 +413,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const captureQueueHold = (workspace: WorkspaceInfo | undefined): QueueHold | null => {
     if (!workspace) return null;
     if (mode === "ship") return captureShipHold(workspace, shipInput);
+    if (mode === "runs") return captureRunsHold(workspace, shipInput);
     return mode === "cleanup" ? captureCleanupHold(workspace, cleanupInput) : null;
   };
   if (held.activeKey !== activeKey) {
@@ -429,6 +456,13 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     lastCleanup.current = result;
     return result;
   }, [mode, cleanupInput, queueHold]);
+  const lastRuns = useRef<RunsResult | null>(null);
+  const runs = useMemo(() => {
+    const holds = [queueHold, composer?.hold ?? null];
+    const result = mode === "runs" ? runsSections(shipInput, holds, lastRuns.current) : null;
+    lastRuns.current = result;
+    return result;
+  }, [mode, shipInput, queueHold, composer?.hold]);
   /**
    * Request rows answered from here and Ship's Answer reveal. The ref changes synchronously, so
    * two presses before a commit can't both call; the state re-renders.
@@ -478,6 +512,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     ship?.sections ??
     cleanup?.sections ??
     inbox?.sections ??
+    runs?.sections ??
     NO_SECTIONS;
   const counts = useMemo(
     () =>
@@ -514,13 +549,25 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
               : undefined,
     [mode, searching, feed.prs, cleanup?.searchText, inbox?.searchText],
   );
+  const runsDone = runs?.done;
   const sectionSearch = useMemo(() => {
-    const result = searchSections(sections, terms, agentTitles, index, prText, extraText);
+    const result = searchSections(sections, terms, agentTitles, index, prText, extraText, {
+      wholeRuns: mode === "runs",
+    });
     // Archive all takes only the rows a search leaves.
-    return mode === "cleanup" && result.expanded
-      ? { ...result, sections: restrictArchiveAll(result.sections) }
-      : result;
-  }, [mode, sections, terms, agentTitles, index, prText, extraText]);
+    if (mode === "cleanup" && result.expanded)
+      return { ...result, sections: restrictArchiveAll(result.sections) };
+    // A done worker that matches shows inside its open fold.
+    if (runsDone && result.expanded)
+      return {
+        ...result,
+        expanded: new Set([
+          ...result.expanded,
+          ...runsFoldsToOpen(result.sections, result.matches, runsDone),
+        ]),
+      };
+    return result;
+  }, [mode, sections, terms, agentTitles, index, prText, extraText, runsDone]);
   // Rows toggled while searching. They belong to one query and never reach the saved state.
   const [overrides, setOverrides] = useState<{
     terms: string;
@@ -543,15 +590,21 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     return withOverrides(union, searchOpen);
   }, [search.expanded, sectionSearch.expanded, searchOpen]);
   const visibleExpanded = searchExpanded ?? expanded;
+  // A finished run's block starts collapsed, like the fixed default-collapsed headers.
+  const finishedRuns = runs?.finished ?? NO_KEYS;
+  const defaultCollapsed = useCallback(
+    (key: string) => startsCollapsed(key) || finishedRuns.has(key),
+    [finishedRuns],
+  );
   // Section and group headers are open unless collapsed; tree rows are closed unless expanded.
   const isOpen = useCallback(
     (key: string) =>
       searchExpanded
         ? searchExpanded.has(key)
         : key.startsWith("section:")
-          ? !headerCollapsed(key, collapsed, opened)
+          ? !headerCollapsed(key, collapsed, opened, defaultCollapsed(key))
           : expanded.has(key),
-    [searchExpanded, collapsed, opened, expanded],
+    [searchExpanded, collapsed, opened, expanded, defaultCollapsed],
   );
   const termsRef = useRef(termsKey);
   termsRef.current = termsKey;
@@ -566,10 +619,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const setRowExpanded = useCallback(
     (key: string, open: boolean) => {
       if (termsRef.current !== "") override([key], open);
-      else if (key.startsWith("section:")) setCollapsed(key, !open);
+      else if (key.startsWith("section:")) setCollapsed(key, !open, defaultCollapsed(key));
       else setExpanded(key, open);
     },
-    [setExpanded, setCollapsed, override],
+    [setExpanded, setCollapsed, override, defaultCollapsed],
   );
   const expandRows = useCallback(
     (keys: readonly string[]) => {
@@ -591,10 +644,12 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     const result =
       mode === "folders" || cleanupLoading
         ? NO_ROWS
-        : flattenSections(sectionSearch.sections, isOpen, lastSectionRows.current);
+        : runs
+          ? flattenRuns(sectionSearch.sections, isOpen, runs, lastSectionRows.current)
+          : flattenSections(sectionSearch.sections, isOpen, lastSectionRows.current);
     lastSectionRows.current = result;
     return result;
-  }, [mode, cleanupLoading, sectionSearch.sections, isOpen]);
+  }, [mode, cleanupLoading, runs, sectionSearch.sections, isOpen]);
   const rows = useMemo(() => [...sectionRows, ...treeRows], [sectionRows, treeRows]);
   const nodeRows = useMemo(
     () => rows.filter((row): row is NodeRow => row.kind !== "empty"),
@@ -912,6 +967,53 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             markBusy(headerKey, false);
           }
           // After an unmount the toast has nowhere to show; the loop has already stopped.
+          show(bulkArchiveToast(outcome));
+        })();
+      },
+    });
+  };
+
+  /**
+   * Archive run: the plan is made on current data when the dialog opens, members that are pinned
+   * or hold work kept back. On confirm each target is re-checked when its turn comes, workers
+   * below their coordinators first and the run last.
+   */
+  const confirmArchiveRun = (rowKey: string, rootKey: string) => {
+    const info = workspaceByKey.get(rootKey);
+    const plan = runArchivePlan(rootKey, liveInput());
+    if (!plan || plan.targets.length === 0) {
+      show(archiveSkippedToast(info ? titleOf(info) : "the run"));
+      return;
+    }
+    setConfirm({
+      confirmation: archiveRunConfirmation(plan),
+      key: rowKey,
+      keyboard: false,
+      focusAfter: null,
+      run: () => {
+        void (async () => {
+          markBusy(rootKey, true);
+          setBulkRuns((count) => count + 1);
+          let outcome: BulkOutcome;
+          try {
+            outcome = await runBulkArchive(plan.targets, {
+              stopped: () => !mounted.current,
+              stillSafe: (key) => runArchiveStillOk(key, rootKey, liveInput()),
+              archive: async (key) => {
+                const ref = entities.workspaceRefs.get(key);
+                if (!ref) return { error: "the workspace isn’t available any more" };
+                markBusy(key, true);
+                try {
+                  return await paseo.workspaces.ref(ref).archive();
+                } finally {
+                  markBusy(key, false);
+                }
+              },
+            });
+          } finally {
+            setBulkRuns((count) => count - 1);
+            markBusy(rootKey, false);
+          }
           show(bulkArchiveToast(outcome));
         })();
       },
@@ -1539,6 +1641,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         case "answer":
           answerInInbox(workspace.workspaceKey);
           return;
+        case "archiveRun":
+          confirmArchiveRun(row.key, action.rootKey);
+          return;
         case "openAgent":
           openAgent(action.agentKey, workspace.workspaceKey);
           return;
@@ -1991,6 +2096,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       const empty = cleanupEmpty(searching);
       renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
     }
+  } else if (runs && rows.length === 0) {
+    const empty = runsEmpty(searching);
+    renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
   } else if (inbox && rows.length === 0 && !inbox.loading) {
     const empty = inboxEmpty({ searching, working: inbox.working });
     renderedRows.push(<QueueEmpty key="empty" title={empty.title} body={empty.body} theme={theme} />);
@@ -1999,6 +2107,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   else if (mode === "open" && rows.length === 0)
     renderedRows.push(<EmptyRow key="none-open" depth={0} label="No open workspaces" theme={theme} />);
   if (cleanup) renderedRows.push(<QueueFooter key="footer" text={CLEANUP_FOOTER} theme={theme} />);
+  if (runs) renderedRows.push(<QueueFooter key="footer" text={runsFooter(runs.outside)} theme={theme} />);
   const inboxNote = inbox && !inbox.loading ? inboxFooter(sectionSearch.sections, inbox.working) : null;
   if (inboxNote) renderedRows.push(<QueueFooter key="footer" text={inboxNote} theme={theme} />);
   // Counts follow the search; Ship, Cleanup and Inbox show none while their data is missing.
@@ -2009,7 +2118,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         ? cleanupStrip(sectionSearch.sections)
         : inbox && !inbox.loading
           ? inboxStrip(sectionSearch.sections, now)
-          : "";
+          : runs
+            ? runsStrip(sectionSearch.sections)
+            : "";
 
   const menuRow = menu ? rowByKey.get(menu.key) : undefined;
   const menuPr = usePrFrom(prStore, menuRow?.kind === "workspace" ? menuRow.node.workspaceKey : null);
@@ -2464,7 +2575,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                           ? "Requests waiting on you"
                         : mode === "cleanup"
                           ? "Workspaces to clean up"
-                          : "Folders and projects"
+                          : mode === "runs"
+                            ? "Coordinator runs"
+                            : "Folders and projects"
                   }
                 >
                   {renderedRows}

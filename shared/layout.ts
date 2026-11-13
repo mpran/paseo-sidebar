@@ -92,7 +92,7 @@ export type ViewMode = (typeof VIEW_MODES)[number];
 export type QueueMode = (typeof QUEUE_MODES)[number];
 
 /** The modes this build renders; a saved mode outside them opens Folders. */
-export const BUILT_MODES: readonly ViewMode[] = ["folders", "focus", "open", "inbox", "ship", "cleanup"];
+export const BUILT_MODES: readonly ViewMode[] = ["folders", "focus", "open", "inbox", "ship", "runs", "cleanup"];
 
 export function isQueueMode(mode: ViewMode): mode is QueueMode {
   return (QUEUE_MODES as readonly string[]).includes(mode);
