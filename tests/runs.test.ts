@@ -148,6 +148,23 @@ describe("findRuns", () => {
     expect(outside).toBe(1);
   });
 
+  it("treats a coordinator that is archiving as gone: its worker with workers roots a run, one without is gone", () => {
+    const view = input(
+      [
+        ws("c", "brain", { archiving: true }),
+        ws("g", "brain", workerOf("a-c")),
+        ws("w", "brain", workerOf("a-g")),
+        ws("h", "brain", workerOf("a-c")),
+      ],
+      [agent("a-c", "c"), agent("a-g", "g")],
+    );
+    const { runs, gone, outside } = findRuns(view);
+    expect(runs.map((run) => run.root.key)).toEqual([key("g")]);
+    expect(runs[0]?.members.map((member) => member.key)).toEqual([key("w")]);
+    expect(gone.map((item) => item.key)).toEqual([key("h")]);
+    expect(outside).toBe(0);
+  });
+
   it("treats a coordinator cycle as unresolved, so neither side starts a run", () => {
     const view = input(
       [ws("a", "brain", workerOf("agent-b")), ws("b", "brain", workerOf("agent-a"))],
@@ -495,6 +512,17 @@ describe("Archive run", () => {
       }),
     )!;
     expect(plan.keptWork).toEqual(["Worker 1"]);
+  });
+
+  it("still archives the workers of a kept sub-coordinator, which stay below the run", () => {
+    const workspaces = finished().map((item) => (item.key === key("w2") ? { ...item, pinnedAt: "x" } : item));
+    const data = runsInput(workspaces, coordinatorAgents);
+    const plan = planFor(data)!;
+    expect(plan.names).toEqual(["Rates run", "Worker 1", "Sub 1"]);
+    expect(plan.keptPinned).toEqual(["Worker 2"]);
+    expect(plan.targets.map((target) => target.key)).toEqual([key("w1"), key("s1"), key("r")]);
+    expect(runArchiveStillOk(key("s1"), key("r"), data)).toBe(true);
+    expect(runArchiveStillOk(key("w2"), key("r"), data)).toBe(false);
   });
 
   it("keeps main checkouts, and refuses them at confirm", () => {
