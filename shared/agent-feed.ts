@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { sameValue } from "./equal";
-import type { FeedCodec, FeedStoreWriter } from "./feed";
+import type {
+  FeedCodec,
+  FeedPage,
+  FeedQuery,
+  FeedStoreWriter,
+  FeedSubscription,
+  HostFeedDeps,
+} from "./feed";
 import {
   type FeedErrorKind,
   type FeedStatus,
@@ -232,6 +239,32 @@ export const agentCodec: FeedCodec<HostAgents> = {
     };
   },
 };
+
+// ------------------------------------------------------------------ list calls
+
+/** What the agent feed lists: active agents only, as Paseo's own agent directory does. */
+export type AgentListOptions = FeedQuery & { scope: "active"; subscribe?: Record<string, never> };
+
+export interface AgentLister {
+  list(options: AgentListOptions): Promise<FeedPage & { subscription?: FeedSubscription | null }>;
+}
+
+/**
+ * The feed controller's list calls for one host. `agents` runs on every call, so a retry after
+ * a connection change uses the new client.
+ */
+export function agentFeedCalls(
+  agents: () => AgentLister,
+): Pick<HostFeedDeps<HostAgents>, "subscribe" | "list"> {
+  return {
+    async subscribe(query) {
+      const { subscription } = await agents().list({ ...query, scope: "active", subscribe: {} });
+      if (!subscription) throw new Error("Agent list returned no subscription");
+      return subscription;
+    },
+    list: (query) => agents().list({ ...query, scope: "active" }),
+  };
+}
 
 // ------------------------------------------------------------------ store
 

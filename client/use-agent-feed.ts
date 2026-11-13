@@ -1,6 +1,11 @@
 import { getPaseoClient, useHosts } from "@getpaseo/plugin/client";
 import { Component, type ReactNode, createElement, useEffect, useSyncExternalStore } from "react";
-import { type AgentFeedEntry, type AgentFeedStore, agentCodec } from "../shared/agent-feed";
+import {
+  type AgentFeedEntry,
+  type AgentFeedStore,
+  agentCodec,
+  agentFeedCalls,
+} from "../shared/agent-feed";
 import { createFeedController } from "../shared/feed";
 import type { FeedErrorKind } from "../shared/pr";
 
@@ -50,15 +55,7 @@ function HostAgentFeed({ serverId, store }: { serverId: string; store: AgentFeed
       {
         serverId,
         store,
-        subscribe: async (query) =>
-          (
-            await getPaseoClient(serverId).agents.list({
-              scope: "active",
-              ...query,
-              subscribe: {},
-            })
-          ).subscription,
-        list: (query) => getPaseoClient(serverId).agents.list({ scope: "active", ...query }),
+        ...agentFeedCalls(() => getPaseoClient(serverId).agents),
         setTimeout: (run, ms) => setTimeout(run, ms),
         clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
       },

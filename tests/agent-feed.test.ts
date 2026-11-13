@@ -3,6 +3,7 @@ import {
   AGENT_FEED_MESSAGES,
   EMPTY_AGENTS,
   agentCodec,
+  agentFeedCalls,
   createAgentFeedStore,
   inboxBar,
   parseAgent,
@@ -311,5 +312,38 @@ describe("Inbox bar", () => {
     expect(AGENT_FEED_MESSAGES.schema).toBe(
       "Agent requests unavailable: Paseo’s agent data changed. Open each workspace to answer.",
     );
+  });
+});
+
+describe("agent feed list calls", () => {
+  it("lists active agents only, on the subscribed first page and every further page", async () => {
+    const calls: unknown[] = [];
+    const subscription = { subscribe: () => () => {}, release: async () => {} };
+    const page = { entries: [], pageInfo: { hasMore: false } };
+    const fake = {
+      list: async (options: unknown) => {
+        calls.push(options);
+        return { ...page, subscription };
+      },
+    };
+    const deps = agentFeedCalls(() => fake);
+    const query = { includeBackground: true as const, page: { limit: 200 } };
+    expect(await deps.subscribe(query)).toBe(subscription);
+    expect(await deps.list({ page: { limit: 200, cursor: "c2" } })).toMatchObject(page);
+    expect(calls).toEqual([
+      { includeBackground: true, page: { limit: 200 }, scope: "active", subscribe: {} },
+      { page: { limit: 200, cursor: "c2" }, scope: "active" },
+    ]);
+  });
+
+  it("asks for the client on every call, so a retry uses a new connection", async () => {
+    let clients = 0;
+    const deps = agentFeedCalls(() => {
+      clients += 1;
+      return { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) };
+    });
+    await deps.list({ page: { limit: 1 } });
+    await deps.list({ page: { limit: 1 } });
+    expect(clients).toBe(2);
   });
 });
