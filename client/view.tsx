@@ -13,6 +13,7 @@ import {
 import {
   CLEANUP_FOOTER,
   type ArchivePress,
+  type BulkOutcome,
   type CleanupInput,
   type CleanupResult,
   archivePressOk,
@@ -275,8 +276,17 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   // ---------------------------------------------------------------- queue data
 
+  // Archive all re-checks each workspace on live data, so its feeds stay on through a mode switch.
+  const [bulkRuns, setBulkRuns] = useState(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   // Ship and Cleanup sort by PR and git state, agents and the workspace kind.
-  const sortsByFeed = mode === "ship" || mode === "cleanup";
+  const sortsByFeed = mode === "ship" || mode === "cleanup" || bulkRuns > 0;
   const feed = useFeedData(prStore, sortsByFeed);
   const feedLoaded = useFeedLoaded(prStore, sortsByFeed);
   const agentDetails = useAgentDetails(sortsByFeed);
@@ -291,7 +301,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     }),
     [viewInput, feed.prs, feed.gits, feed.health, agentDetails.agents, queueFields, prStore],
   );
-  const terminals = useTerminalData(mode === "cleanup");
+  const terminals = useTerminalData(mode === "cleanup" || bulkRuns > 0);
   const cleanupInput = useMemo<CleanupInput>(
     () => ({
       ...shipInput,
@@ -780,20 +790,28 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       run: () => {
         void (async () => {
           markBusy(headerKey, true);
-          const outcome = await runBulkArchive(targets, {
-            stillSafe: (key) => currentCleanupSection(key, liveInput()) === "safe",
-            archive: async (key) => {
-              const ref = entities.workspaceRefs.get(key);
-              if (!ref) return { error: "the workspace isn’t available any more" };
-              markBusy(key, true);
-              try {
-                return await paseo.workspaces.ref(ref).archive();
-              } finally {
-                markBusy(key, false);
-              }
-            },
-          });
-          markBusy(headerKey, false);
+          setBulkRuns((count) => count + 1);
+          let outcome: BulkOutcome;
+          try {
+            outcome = await runBulkArchive(targets, {
+              stopped: () => !mounted.current,
+              stillSafe: (key) => currentCleanupSection(key, liveInput()) === "safe",
+              archive: async (key) => {
+                const ref = entities.workspaceRefs.get(key);
+                if (!ref) return { error: "the workspace isn’t available any more" };
+                markBusy(key, true);
+                try {
+                  return await paseo.workspaces.ref(ref).archive();
+                } finally {
+                  markBusy(key, false);
+                }
+              },
+            });
+          } finally {
+            setBulkRuns((count) => count - 1);
+            markBusy(headerKey, false);
+          }
+          // After an unmount the toast has nowhere to show; the loop has already stopped.
           show(bulkArchiveToast(outcome));
         })();
       },

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   type CleanupInput,
   archiveSkippedToast,
+  type BulkOutcome,
   type TerminalInfo,
   archiveAllTargets,
   bulkArchiveToast,
@@ -832,7 +833,7 @@ describe("runBulkArchive", () => {
       },
     });
     expect(calls).toEqual(["a", "b", "c"]);
-    expect(outcome).toEqual({ archived: 3, failed: [], skipped: 0 });
+    expect(outcome).toEqual({ archived: 3, failed: [], skipped: 0, total: 3, stopped: false });
     expect(bulkArchiveToast(outcome)).toEqual({ message: "Archived 3 workspaces", error: false });
   });
 
@@ -852,6 +853,8 @@ describe("runBulkArchive", () => {
         { name: "Beta", error: "workspace is busy" },
       ],
       skipped: 0,
+      total: 3,
+      stopped: false,
     });
     expect(bulkArchiveToast(outcome)).toEqual({
       message: "Archived 1 of 3. Couldn’t archive “Alpha”: connection lost and 1 more",
@@ -874,18 +877,68 @@ describe("runBulkArchive", () => {
     });
     expect(checked).toEqual(["a", "b", "c"]);
     expect(archived).toEqual(["a", "c"]);
-    expect(outcome).toEqual({ archived: 2, failed: [], skipped: 1 });
+    expect(outcome).toEqual({ archived: 2, failed: [], skipped: 1, total: 3, stopped: false });
     expect(bulkArchiveToast(outcome).message).toBe("Archived 2 workspaces. Skipped 1 that changed.");
+  });
+
+  const outcome = (fields: Partial<BulkOutcome>): BulkOutcome => ({
+    archived: 0,
+    failed: [],
+    skipped: 0,
+    total: 3,
+    stopped: false,
+    ...fields,
   });
 
   it("reports a single failure and skips together", () => {
     expect(
-      bulkArchiveToast({ archived: 1, failed: [{ name: "Beta", error: "busy" }], skipped: 2 }).message,
+      bulkArchiveToast(outcome({ archived: 1, failed: [{ name: "Beta", error: "busy" }], skipped: 2 })).message,
     ).toBe("Archived 1 of 2. Couldn’t archive “Beta”: busy. Skipped 2 that changed.");
-    expect(bulkArchiveToast({ archived: 1, failed: [], skipped: 0 }).message).toBe("Archived 1 workspace");
-    expect(bulkArchiveToast({ archived: 0, failed: [], skipped: 2 })).toEqual({
+    expect(bulkArchiveToast(outcome({ archived: 1 })).message).toBe("Archived 1 workspace");
+  });
+
+  it("is an error toast when nothing was archived", () => {
+    expect(bulkArchiveToast(outcome({ skipped: 2 }))).toEqual({
       message: "Archived 0 workspaces. Skipped 2 that changed.",
+      error: true,
+    });
+    expect(bulkArchiveToast(outcome({ failed: [{ name: "Beta", error: "busy" }] })).error).toBe(true);
+  });
+
+  it("stops before the next workspace once told to, and says how far it got", async () => {
+    let stop = false;
+    const archived: string[] = [];
+    const result = await runBulkArchive(targets, {
+      stillSafe: () => true,
+      stopped: () => stop,
+      archive: async (key) => {
+        archived.push(key);
+        stop = true;
+        return { error: null };
+      },
+    });
+    expect(archived).toEqual(["a"]);
+    expect(result).toEqual({ archived: 1, failed: [], skipped: 0, total: 3, stopped: true });
+    expect(bulkArchiveToast(result)).toEqual({
+      message: "Stopped after 1 of 3. Archived 1 workspace",
       error: false,
+    });
+  });
+
+  it("checks nothing once stopped", async () => {
+    const checked: string[] = [];
+    const result = await runBulkArchive(targets, {
+      stillSafe: (key) => {
+        checked.push(key);
+        return true;
+      },
+      stopped: () => true,
+      archive: async () => ({ error: null }),
+    });
+    expect(checked).toEqual([]);
+    expect(bulkArchiveToast(result)).toEqual({
+      message: "Stopped after 0 of 3. Archived 0 workspaces",
+      error: true,
     });
   });
 });

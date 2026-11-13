@@ -602,6 +602,10 @@ export interface BulkOutcome {
   archived: number;
   failed: { name: string; error: string }[];
   skipped: number;
+  /** How many the run was given. */
+  total: number;
+  /** It stopped before the end: the view went away. */
+  stopped: boolean;
 }
 
 function errorText(error: unknown): string {
@@ -611,17 +615,28 @@ function errorText(error: unknown): string {
 /**
  * Archives the targets one at a time, in order, and keeps going after a failure. Each is
  * re-checked on current data when its turn comes; one that no longer passes is skipped. A
- * rejection or a result with `error` is a failure.
+ * rejection or a result with `error` is a failure. Once `stopped` says so it takes no more.
  */
 export async function runBulkArchive(
   targets: readonly BulkTarget[],
   deps: {
     stillSafe(key: string): boolean;
     archive(key: string): Promise<{ error: string | null }>;
+    stopped?(): boolean;
   },
 ): Promise<BulkOutcome> {
-  const outcome: BulkOutcome = { archived: 0, failed: [], skipped: 0 };
+  const outcome: BulkOutcome = {
+    archived: 0,
+    failed: [],
+    skipped: 0,
+    total: targets.length,
+    stopped: false,
+  };
   for (const target of targets) {
+    if (deps.stopped?.()) {
+      outcome.stopped = true;
+      break;
+    }
     if (!deps.stillSafe(target.key)) {
       outcome.skipped += 1;
       continue;
@@ -641,6 +656,7 @@ function sentence(message: string): string {
   return /[.!?]$/.test(message) ? message : `${message}.`;
 }
 
+/** An error toast when anything failed or nothing was archived. */
 export function bulkArchiveToast(outcome: BulkOutcome): { message: string; error: boolean } {
   const { archived, failed, skipped } = outcome;
   let message: string;
@@ -651,7 +667,9 @@ export function bulkArchiveToast(outcome: BulkOutcome): { message: string; error
     if (failed.length > 1) message += ` and ${failed.length - 1} more`;
   }
   if (skipped > 0) message = `${sentence(message)} Skipped ${skipped} that changed.`;
-  return { message, error: failed.length > 0 };
+  if (outcome.stopped)
+    message = `Stopped after ${archived + failed.length + skipped} of ${outcome.total}. ${message}`;
+  return { message, error: failed.length > 0 || archived === 0 };
 }
 
 export interface KillOutcome {
