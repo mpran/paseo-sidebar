@@ -25,7 +25,7 @@ import type { FeedHealth, PrInfo } from "../shared/pr";
 import { lineText } from "../shared/queues";
 import type { WorkspaceInfo } from "../shared/tree";
 import { searchSections } from "../shared/views";
-import { HOUR, MIDNIGHT, agent, input, key, ws, workerOf } from "./fixtures";
+import { HOUR, MIDNIGHT, MIN, agent, input, key, ws, workerOf } from "./fixtures";
 
 const t = (hours: number) => MIDNIGHT + hours * HOUR;
 const AT = t(9);
@@ -71,10 +71,13 @@ function now(
     loaded?: (hostId: string) => boolean;
     connected?: boolean;
     feed?: readonly string[];
+    /** Workspaces whose descriptor can't say whether there's a PR. */
+    unknown?: readonly string[];
     agents?: ReturnType<typeof agent>[];
   } = {},
 ): CatchUpInput {
   const feed = new Set(options.feed ?? workspaces.map((workspace) => workspace.key));
+  const unknown = new Set(options.unknown ?? []);
   return {
     ...input(workspaces, options.agents ?? []),
     prs: new Map(Object.entries(options.prs ?? {})),
@@ -83,6 +86,7 @@ function now(
     loaded: options.loaded ?? (() => true),
     connected: options.connected ?? true,
     feedLists: (workspaceKey) => feed.has(workspaceKey),
+    prKnown: (workspaceKey) => !unknown.has(workspaceKey),
   };
 }
 
@@ -120,6 +124,20 @@ describe("catchup document", () => {
       baseline: { at: iso(AT), workspaces: { [key("a")]: entry(), [key("b")]: { ...entry(), i: "paused" } } },
     });
     expect(Object.keys(value.baseline?.workspaces ?? {})).toEqual([key("a")]);
+  });
+
+  it("reads back what markAllSeen and markSeen write, through the schema and JSON", () => {
+    const workspaces = [ws("a", "docksnap", { indicator: "attention" }), ws("b", "docksnap")];
+    const written = markAllSeen(
+      baseline({ [key("a")]: entry() }),
+      { ...now(workspaces, { prs: { [key("a")]: pr({ ci: { state: "passed", counts: null } }) }, unknown: [key("b")] }), hosts: ["mac"] },
+      t(14),
+    );
+    const seen = markSeen(written, key("a"), changeSignature([{ kind: "status", from: "running", to: "done" }]), new Set());
+    for (const value of [written, seen]) {
+      const stored = JSON.parse(JSON.stringify(parse({ baseline: value })));
+      expect(parse(stored)).toStrictEqual({ baseline: value });
+    }
   });
 
   it("reads PR fields it doesn't know as unknown, and an invalid seen as none", () => {
@@ -172,6 +190,15 @@ describe("catchUp", () => {
     expect(section("d")).toBe("finished");
   });
 
+  it("doesn't count Ready to review to Done as a change: the user opened it", () => {
+    const b = baseline({ [key("a")]: entry({ i: "attention" }), [key("b")]: entry({ i: "done" }) });
+    const result = catchUp(
+      b,
+      now([ws("a", "docksnap", { indicator: "done" }), ws("b", "docksnap", { indicator: "attention" })]),
+    );
+    expect(result.changes.map((change) => change.workspace.key)).toEqual([key("b")]);
+  });
+
   it("compares PR, CI and review when both sides are known", () => {
     const b = baseline({ [key("a")]: entry({ i: "done", pr: "open", ci: "running", rv: "pending" }) });
     const result = catchUp(
@@ -199,6 +226,13 @@ describe("catchUp", () => {
     const b = baseline({ [key("a")]: entry({ i: "done", pr: "open" }) });
     expect(catchUp(b, now([ws("a", "docksnap")], { loaded: () => false })).changes).toEqual([]);
     expect(catchUp(b, now([ws("a", "docksnap")], { feed: [] })).changes).toEqual([]);
+  });
+
+  it("treats PR fields as unknown where the descriptor can't say: no runtime, features off, a forge error", () => {
+    const b = baseline({ [key("a")]: entry({ i: "done", pr: "open" }), [key("b")]: entry({ i: "done", pr: null, ci: null }) });
+    const workspaces = [ws("a", "docksnap"), ws("b", "docksnap")];
+    const prs = { [key("b")]: pr({ ci: { state: "failed", counts: null } }) };
+    expect(catchUp(b, now(workspaces, { prs, unknown: [key("a"), key("b")] })).changes).toEqual([]);
   });
 
   it("doesn't list a change to none", () => {
@@ -229,6 +263,18 @@ describe("catchUp", () => {
       now([ws("a", "docksnap", { createdAt: null }), ws("b", "docksnap", { createdAt: t(8) })]),
     );
     expect(result.changes).toEqual([]);
+  });
+
+  it("lists Started up to 5 minutes before the baseline, for clock skew", () => {
+    const result = catchUp(
+      baseline({}),
+      now([
+        ws("in", "docksnap", { createdAt: AT - 4 * MIN }),
+        ws("edge", "docksnap", { createdAt: AT - 5 * MIN }),
+        ws("out", "docksnap", { createdAt: AT - 6 * MIN }),
+      ]),
+    );
+    expect(result.changes.map((change) => change.workspace.key)).toEqual([key("in")]);
   });
 
   it("lists Gone only on a loaded host with the feed connected", () => {
@@ -357,6 +403,16 @@ describe("catchUpSections", () => {
     expect(find(["y"])).toContain("alpha");
   });
 
+  it("counts unchanged and working workspaces with held and Gone rows present", () => {
+    const hold = { workspaceKey: key("fin1"), mode: "catchup" as const, section: "finished", activity: t(13) };
+    const moved = workspaces.map((item) => (item.key === key("fin1") ? { ...item, indicator: "running" as const } : item));
+    const result = catchUpSections(b, now(moved, { prs: { [key("prs")]: pr() } }), [hold]);
+    // Rows: needs, fin1 (held), fin2, prs, new and two Gone; only "same" has none.
+    expect(result.listed).toBe(7);
+    expect(result.unchanged).toBe(1);
+    expect(result.working).toBe(1);
+  });
+
   it("is empty without a baseline", () => {
     expect(catchUpSections(undefined, data, []).sections).toEqual([]);
   });
@@ -406,6 +462,44 @@ describe("markAllSeen", () => {
     );
     expect(next.workspaces[key("a")]).toMatchObject({ pr: "draft", ci: "running", rv: "pending", i: "done" });
     expect(next.workspaces[key("b")]).toEqual({ t: "b", c: "Fivetro › WarehouseNow › docksnap", i: "done" });
+  });
+
+  it("records unknown PR fields as the old ones, and never replaces a known old value with none", () => {
+    const workspaces = [ws("a", "docksnap"), ws("b", "docksnap"), ws("c", "docksnap")];
+    const next = markAllSeen(
+      baseline({
+        [key("a")]: entry({ pr: "open", ci: "passed", rv: "approved" }),
+        [key("b")]: { t: "b", c: "", i: "done" },
+        [key("c")]: entry({ pr: "merged", ci: "failed", rv: "pending" }),
+      }),
+      { ...now(workspaces, { unknown: [key("a"), key("b")] }), hosts: ["mac"] },
+      at,
+    );
+    expect(next.workspaces[key("a")]).toMatchObject({ pr: "open", ci: "passed", rv: "approved" });
+    expect(next.workspaces[key("b")]).toEqual({ t: "b", c: "Fivetro › WarehouseNow › docksnap", i: "done" });
+    expect(next.workspaces[key("c")]).toMatchObject({ pr: "merged", ci: "failed", rv: "pending" });
+  });
+
+  it("writes a listed workspace on a host that isn't loaded, with its indicator and old or absent PR fields", () => {
+    const pi = (id: string) => JSON.stringify(["pi", id]);
+    const on = (id: string, indicator: WorkspaceInfo["indicator"]) => ({ ...ws(id, "docksnap", { indicator }), key: pi(id) });
+    const next = markAllSeen(
+      baseline({ [pi("p1")]: entry({ i: "running", pr: "open" }) }),
+      { ...now([on("p1", "failed"), on("p2", "attention")], { loaded: (hostId) => hostId === "mac", feed: [] }), hosts: ["mac", "pi"] },
+      at,
+    );
+    expect(next.workspaces[pi("p1")]).toMatchObject({ i: "failed", pr: "open", ci: null, rv: null });
+    expect(next.workspaces[pi("p2")]).toEqual({ t: "p2", c: "Fivetro › WarehouseNow › docksnap", i: "attention" });
+  });
+
+  it("keeps old entries the feed still lists while the snapshot list lags", () => {
+    const next = markAllSeen(
+      baseline({ [key("lag")]: entry({ t: "lagging" }), [key("gone")]: entry() }),
+      { ...now([ws("a", "docksnap")], { feed: [key("a"), key("lag")] }), hosts: ["mac"] },
+      at,
+    );
+    expect(Object.keys(next.workspaces).sort()).toEqual([key("a"), key("lag")].sort());
+    expect(next.workspaces[key("lag")]).toEqual(entry({ t: "lagging" }));
   });
 
   it("copies entries of configured hosts that aren't loaded, and drops removed hosts", () => {
@@ -462,17 +556,23 @@ describe("markSeen", () => {
 describe("firstRunDue", () => {
   const hosts = (...statuses: string[]) => statuses.map((status, index) => ({ serverId: `h${index}`, status }));
 
+  const ready = { status: "ready" as const, baseline: undefined };
+
   it("waits for the document, an online host, and every online host's feed", () => {
     const loaded = () => true;
-    expect(firstRunDue({ docReady: true, hasBaseline: false, hosts: hosts("online"), loaded })).toBe(true);
-    expect(firstRunDue({ docReady: false, hasBaseline: false, hosts: hosts("online"), loaded })).toBe(false);
-    expect(firstRunDue({ docReady: true, hasBaseline: true, hosts: hosts("online"), loaded })).toBe(false);
-    expect(firstRunDue({ docReady: true, hasBaseline: false, hosts: [], loaded })).toBe(false);
-    expect(firstRunDue({ docReady: true, hasBaseline: false, hosts: hosts("online", "connecting"), loaded })).toBe(false);
-    expect(firstRunDue({ docReady: true, hasBaseline: false, hosts: hosts("online", "offline"), loaded })).toBe(true);
-    expect(
-      firstRunDue({ docReady: true, hasBaseline: false, hosts: hosts("online", "online"), loaded: (id) => id === "h0" }),
-    ).toBe(false);
+    expect(firstRunDue({ doc: ready, hosts: hosts("online"), loaded })).toBe(true);
+    expect(firstRunDue({ doc: { status: "loading", baseline: undefined }, hosts: hosts("online"), loaded })).toBe(false);
+    expect(firstRunDue({ doc: { status: "ready", baseline: baseline({}) }, hosts: hosts("online"), loaded })).toBe(false);
+    expect(firstRunDue({ doc: ready, hosts: [], loaded })).toBe(false);
+    expect(firstRunDue({ doc: ready, hosts: hosts("online", "connecting"), loaded })).toBe(false);
+    expect(firstRunDue({ doc: ready, hosts: hosts("online", "offline"), loaded })).toBe(true);
+    expect(firstRunDue({ doc: ready, hosts: hosts("online", "online"), loaded: (id) => id === "h0" })).toBe(false);
+  });
+
+  it("never runs on an invalid or unreadable document", () => {
+    const loaded = () => true;
+    for (const status of ["invalid", "error"] as const)
+      expect(firstRunDue({ doc: { status, baseline: undefined }, hosts: hosts("online"), loaded })).toBe(false);
   });
 });
 

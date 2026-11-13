@@ -162,8 +162,9 @@ export function useViewState(layout: Layout, prune: (state: ViewState) => ViewSt
 /**
  * The device `catchup` document: Catch up's baseline, replaced whole by Mark all seen, a row's
  * Seen and the first run. Writes save with the same 300 ms debounce and retries as `view`. Until
- * this session writes, the stored baseline decides; after that, the session's. If the document
- * can't be read or saved, the baseline stays in memory for the session.
+ * this session writes, the stored baseline decides; after that, the session's. Only a ready
+ * document is saved over: an invalid or unreadable one is left as it is. If a save fails, the
+ * baseline stays in memory for the session.
  */
 export function useCatchupBaseline() {
   const settings = useSettings(catchupSettings);
@@ -193,7 +194,7 @@ export function useCatchupBaseline() {
       for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt += 1) {
         if (attempt > 0) await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
         const state = latest.current;
-        if (state.status !== "ready" && state.status !== "invalid") return;
+        if (state.status !== "ready") return;
         const saved = await state.save({ baseline: next }, state.revision).catch(() => false);
         if (saved) {
           if (pending.current === next) pending.current = null;
@@ -205,7 +206,7 @@ export function useCatchupBaseline() {
 
   useEffect(() => flush, [flush]);
   useEffect(() => {
-    if (settings.status === "ready" || settings.status === "invalid") flush();
+    if (settings.status === "ready") flush();
   }, [settings.status, flush]);
 
   const write = useCallback(
@@ -220,5 +221,6 @@ export function useCatchupBaseline() {
   );
   const read = useCallback(() => current.current, []);
 
-  return { baseline, read, write, ready: settings.status !== "loading" };
+  const error = settings.status === "invalid" || settings.status === "error" ? settings.error : null;
+  return { baseline, read, write, status: settings.status, error };
 }

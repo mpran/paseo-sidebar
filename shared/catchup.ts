@@ -34,6 +34,8 @@ import {
 // device document, written only by Mark all seen, a row's Seen and the first run.
 
 export const BASELINE_MAX = 500;
+/** Started allows for this much clock skew between host and device. */
+const SKEW_MS = 5 * 60_000;
 const TITLE_MAX = 80;
 const CONTEXT_MAX = 120;
 
@@ -143,6 +145,11 @@ export interface CatchUpInput extends ViewInput {
   loaded(hostId: string): boolean;
   /** The raw workspace feed of the workspace's host lists it. */
   feedLists(workspaceKey: string): boolean;
+  /**
+   * The workspace's descriptor can say whether it has a PR: not without `githubRuntime`, with
+   * forge features off, or with a forge error.
+   */
+  prKnown(workspaceKey: string): boolean;
   /** The workspace feed's connection is up; Gone hides while it isn't. */
   connected: boolean;
 }
@@ -164,11 +171,17 @@ function hostLoaded(input: CatchUpInput, workspaceKey: string): boolean {
 }
 
 /**
- * The workspace's PR fields now, or null when they're unknown: the PR family is in error, or its
- * host's feed hasn't fully loaded or doesn't list it yet (a missing PR would read as none).
+ * The workspace's PR fields now, or null when they're unknown: the PR family is in error, its
+ * host's feed hasn't fully loaded or doesn't list it yet (a missing PR would read as none), or its
+ * descriptor can't say.
  */
 function prNow(input: CatchUpInput, workspaceKey: string): PrNow | null {
-  if (!input.health.pr || !hostLoaded(input, workspaceKey) || !input.feedLists(workspaceKey))
+  if (
+    !input.health.pr ||
+    !hostLoaded(input, workspaceKey) ||
+    !input.feedLists(workspaceKey) ||
+    !input.prKnown(workspaceKey)
+  )
     return null;
   const pr = input.prs.get(workspaceKey) ?? null;
   return {
@@ -185,10 +198,13 @@ function statusSection(to: Indicator): Change["section"] | null {
   return null;
 }
 
-/** The parts that differ; PR fields only where both sides are known, and never to none. */
+/**
+ * The parts that differ; PR fields only where both sides are known, and never to none. Ready to
+ * review → Done isn't a change: the user opened it.
+ */
 function diffParts(entry: BaselineEntry, workspace: WorkspaceInfo, now: PrNow | null): ChangePart[] {
   const parts: ChangePart[] = [];
-  if (entry.i !== workspace.indicator)
+  if (entry.i !== workspace.indicator && !(entry.i === "attention" && workspace.indicator === "done"))
     parts.push({ kind: "status", from: entry.i, to: workspace.indicator });
   if (now === null) return parts;
   if (entry.pr !== undefined && now.pr !== null && now.number !== null && entry.pr !== now.pr)
@@ -229,7 +245,7 @@ function changeOf(
   let parts: ChangePart[];
   if (entry === undefined) {
     const created = workspace.createdAt;
-    if (created === null || created <= Date.parse(baseline.at)) return null;
+    if (created === null || created <= Date.parse(baseline.at) - SKEW_MS) return null;
     parts = [{ kind: "started", by: coordinatorName(input, byKey, workspace) }];
   } else parts = diffParts(entry, workspace, prNow(input, workspace.key));
   const section = sectionOf(parts);
@@ -237,7 +253,8 @@ function changeOf(
 }
 
 /**
- * Now against the baseline, per workspace ref key: Started (created after the baseline),
+ * Now against the baseline, per workspace ref key: Started (created after the baseline, less the
+ * skew margin),
  * Changed (status, or PR, CI and review where both sides are known), and Gone (in the baseline,
  * archived or no longer listed, on a host whose feed has fully loaded while connected).
  */
@@ -546,10 +563,18 @@ function bound(
   return Object.fromEntries(keep.map((key) => [key, entries[key] as BaselineEntry]));
 }
 
+/** The PR field now when known, else the old one; a known old value never turns into none. */
+function keep<T>(now: T | null | undefined, before: T | null | undefined): T | null | undefined {
+  if (now === undefined || (now === null && before !== undefined && before !== null)) return before;
+  return now;
+}
+
 /**
- * The baseline moved to `at`: one entry per listed workspace on a loaded host, its PR fields from
- * the PR family when known, else copied from the old entry or left unknown. Entries of configured
- * hosts (`hosts`) that aren't loaded are copied; other hosts' entries go. `seen` clears.
+ * The baseline moved to `at`, losing nothing it knew: one entry per listed workspace with its
+ * indicator now, its PR fields from the PR family when known, else copied from the old entry or
+ * left unknown. Old entries the raw feed still lists are kept while the snapshot list lags, and
+ * entries of configured hosts (`hosts`) that aren't loaded are copied; other hosts' entries go.
+ * `seen` clears.
  */
 export function markAllSeen(
   old: Baseline | undefined,
@@ -559,7 +584,6 @@ export function markAllSeen(
   const entries: Record<string, BaselineEntry> = {};
   const activity = new Map<string, number | null>();
   for (const workspace of activeWorkspaces(input)) {
-    if (!hostLoaded(input, workspace.key)) continue;
     const before = old?.workspaces[workspace.key];
     const now = prNow(input, workspace.key);
     const entry: BaselineEntry = {
@@ -567,9 +591,9 @@ export function markAllSeen(
       c: cut(input.index.context.get(workspace.projectKey) ?? "", CONTEXT_MAX),
       i: workspace.indicator,
     };
-    const pr = now ? now.pr : before?.pr;
-    const ci = now ? now.ci : before?.ci;
-    const rv = now ? now.rv : before?.rv;
+    const pr = keep(now?.pr, before?.pr);
+    const ci = keep(now?.ci, before?.ci);
+    const rv = keep(now?.rv, before?.rv);
     if (pr !== undefined) entry.pr = pr;
     if (ci !== undefined) entry.ci = ci;
     if (rv !== undefined) entry.rv = rv;
@@ -579,11 +603,12 @@ export function markAllSeen(
   const copied = new Set<string>();
   const configured = new Set(input.hosts);
   for (const [workspaceKey, entry] of Object.entries(old?.workspaces ?? {})) {
+    if (workspaceKey in entries) continue;
     const hostId = hostOf(workspaceKey);
-    if (hostId === null || !configured.has(hostId) || input.loaded(hostId) || workspaceKey in entries)
-      continue;
+    const offline = hostId !== null && configured.has(hostId) && !input.loaded(hostId);
+    if (!offline && !input.feedLists(workspaceKey)) continue;
     entries[workspaceKey] = entry;
-    copied.add(workspaceKey);
+    if (offline) copied.add(workspaceKey);
   }
   return { at: new Date(at).toISOString(), workspaces: bound(entries, copied, activity) };
 }
@@ -606,16 +631,16 @@ export function markSeen(
 }
 
 /**
- * The first run writes a baseline once the document has loaded without one, at least one host is
- * online, none is still connecting, and every online host's workspace feed has loaded.
+ * The first run writes a baseline once the document is ready without one (never on an invalid or
+ * unreadable one), at least one host is online, none is still connecting, and every online host's
+ * workspace feed has loaded.
  */
 export function firstRunDue(state: {
-  docReady: boolean;
-  hasBaseline: boolean;
+  doc: { status: "loading" | "ready" | "invalid" | "error"; baseline: Baseline | undefined };
   hosts: readonly { serverId: string; status: string }[];
   loaded(hostId: string): boolean;
 }): boolean {
-  if (!state.docReady || state.hasBaseline) return false;
+  if (state.doc.status !== "ready" || state.doc.baseline !== undefined) return false;
   const online = state.hosts.filter((host) => host.status === "online");
   return (
     online.length > 0 &&

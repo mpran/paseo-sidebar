@@ -110,6 +110,7 @@ import {
   type WorkspaceFeedError,
   createPrFeedStore,
   feedLists,
+  prKnown,
 } from "../shared/pr";
 import {
   type ComposerDraft,
@@ -378,7 +379,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   // Catch up compares PRs, and needs each host's feed loaded before Gone or its first run.
   const catchupOn = mode === "catchup";
   const feed = useFeedData(prStore, sortsByFeed || inboxOn || catchupOn);
-  const feedLoaded = useFeedLoaded(prStore, sortsByFeed || catchupOn);
+  const feedLoaded = useFeedLoaded(prStore, sortsByFeed);
   // Archive run and Catch up read `loaded` per host, which the inputs below don't change with.
   const loadedHosts = useLoadedSignature(prStore, mode === "runs" || catchupOn);
   const feedConnected = useFeedConnected(prStore, catchupOn);
@@ -432,9 +433,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       health: feed.health,
       loaded: prStore.loaded,
       feedLists: (workspaceKey) => feedLists(prStore, workspaceKey),
+      prKnown: (workspaceKey) => prKnown(prStore, workspaceKey),
       connected: feedConnected,
     }),
-    // `feed.gits` is also rebuilt whenever a host's feed changes, which is when `feedLists` can.
+    // `feed.gits` is also rebuilt whenever a host's feed changes, which is when `feedLists` and
+    // `prKnown` can.
     [viewInput, feed.prs, feed.gits, feed.health, prStore, feedConnected, loadedHosts],
   );
   const catchUpInputRef = useRef(catchUpInput);
@@ -533,8 +536,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     if (
       !catchupOn ||
       !firstRunDue({
-        docReady: catchup.ready,
-        hasBaseline: catchup.read() !== undefined,
+        doc: { status: catchup.status, baseline: catchup.read() },
         hosts: hostsRef.current,
         loaded: prStore.loaded,
       })
@@ -547,7 +549,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     );
     catchup.write(next);
     setFirstRunAt(next.at);
-  }, [catchupOn, catchup.ready, catchup.baseline, catchup.read, catchup.write, hostStates, loadedHosts, prStore]);
+  }, [catchupOn, catchup.status, catchup.baseline, catchup.read, catchup.write, hostStates, loadedHosts, prStore]);
 
   /** Mark all seen: the baseline moves to now, on the feed as it is now. */
   const markAllSeenNow = () => {
@@ -2226,9 +2228,13 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   for (const row of treeRows) renderRow(row);
   // Until every online host's feed has loaded once, an empty Ship or Cleanup would be a false
   // empty state.
-  // Catch up also waits for its baseline: the first run writes one once the feeds have loaded.
-  const catchUpLoading = catchUpResult !== null && (!feedLoaded || catchup.baseline === undefined);
-  if ((((ship && !ship.unavailable) || (cleanup && !cleanup.unavailable)) && !feedLoaded) || catchUpLoading)
+  // Catch up waits only for its baseline: the first run writes one once the feeds have loaded. A
+  // host down later hides only its Gone rows and PR comparisons.
+  const catchUpLoading = catchUpResult !== null && catchup.baseline === undefined;
+  if (catchUpLoading && catchup.error !== null) {
+    const title = catchup.status === "invalid" ? "Saved Catch up baseline is invalid" : "Couldn't load Catch up";
+    renderedRows.push(<QueueEmpty key="empty" title={title} body={catchup.error} theme={theme} />);
+  } else if ((((ship && !ship.unavailable) || (cleanup && !cleanup.unavailable)) && !feedLoaded) || catchUpLoading)
     renderedRows.push(<EmptyRow key="loading" depth={0} label="Loading…" theme={theme} />);
   else if (ship && rows.length === 0) {
     const empty = shipEmpty({ unavailable: ship.unavailable, searching });
