@@ -110,6 +110,7 @@ const agent = (id: string, fields: Partial<AgentDetail> = {}): AgentDetail => ({
   createdAt: 10,
   currentModeId: null,
   background: false,
+  parentAgentKey: null,
   title: id,
   ...fields,
 });

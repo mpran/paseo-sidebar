@@ -684,13 +684,32 @@ function keptFor(input: RunsInput, workspace: WorkspaceInfo): "pinned" | "main" 
 }
 
 /**
+ * An agent started by one of the run's own agents is still at work: it may sit in a workspace
+ * that isn't listed (another host, or not loaded yet), so the run isn't finished.
+ */
+function agentsBusyUnder(rootKey: string, agents: readonly AgentDetail[]): boolean {
+  const own = new Set(agents.filter((agent) => agent.workspaceKey === rootKey).map((agent) => agent.key));
+  return agents.some(
+    (agent) =>
+      agent.parentAgentKey !== null &&
+      own.has(agent.parentAgentKey) &&
+      agent.status !== "idle" &&
+      agent.status !== "closed",
+  );
+}
+
+/**
  * What Archive run takes for `run`, on the data given: null unless the run is finished and its
  * feed loaded and healthy. Archiving goes deepest first, so each member is still in the run when
  * its turn comes.
  */
 export function runArchivePlan(run: Run, input: RunsInput): RunArchivePlan | null {
   const rootKey = run.root.key;
-  if (!liveFinished(run) || ![run.root, ...run.members].every((workspace) => feedReady(workspace.key, input)))
+  if (
+    !liveFinished(run) ||
+    agentsBusyUnder(rootKey, input.agents) ||
+    ![run.root, ...run.members].every((workspace) => feedReady(workspace.key, input))
+  )
     return null;
   const ordered = treeOrder(run, (workers) => sortWorkers(workers, livePlacement));
   const archive = new Set<string>();
@@ -743,7 +762,7 @@ function membersOf(
 
 /**
  * One Archive run target at its turn, on current data: the run is still finished (listed, done,
- * no worker in it busy); the feed is loaded and healthy on every member's host; the target is the
+ * no worker in it busy, no agent under its agents busy); the feed is loaded and healthy on every member's host; the target is the
  * run or still below it, done, unpinned and holds nothing; and no worker below it is busy.
  * Anything else is skipped.
  */
@@ -752,7 +771,8 @@ export function runArchiveStillOk(workspaceKey: string, rootKey: string, input: 
   const workspaces = activeWorkspaces(input);
   const live = liveCoordinators(workspaces, input.coordinators);
   const root = workspaces.find((item) => item.key === rootKey);
-  if (!root || root.indicator !== "done" || live.has(rootKey)) return false;
+  if (!root || root.indicator !== "done" || live.has(rootKey) || agentsBusyUnder(rootKey, input.agents))
+    return false;
   const members = membersOf(rootKey, workspaces, input.coordinators);
   if (!members.every((member) => feedReady(member.key, input))) return false;
   const workspace = workspaceKey === rootKey ? root : members.find((item) => item.key === workspaceKey);

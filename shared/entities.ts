@@ -142,6 +142,8 @@ export interface AgentDetail {
   currentModeId: string | null;
   background: boolean;
   title: string | null;
+  /** Ref key of the agent that started this one, or null. */
+  parentAgentKey: string | null;
 }
 
 export interface AgentDetailFields {
@@ -154,6 +156,7 @@ export interface AgentDetailFields {
   readonly currentModeId: string | null;
   readonly background: boolean;
   readonly title: string | null;
+  readonly parentAgent: { readonly key: string } | null;
 }
 
 type EncodedAgent = [
@@ -165,6 +168,7 @@ type EncodedAgent = [
   string,
   string | null,
   boolean,
+  string | null,
   string | null,
 ];
 
@@ -179,6 +183,7 @@ export function encodeAgentDetail(agent: AgentDetailFields): string {
     agent.currentModeId,
     agent.background,
     agent.title,
+    agent.parentAgent?.key ?? null,
   ];
   return JSON.stringify(fields);
 }
@@ -194,6 +199,7 @@ export function decodeAgentDetail(key: string, encoded: string): AgentDetail {
     currentModeId,
     background,
     title,
+    parentAgentKey,
   ] = JSON.parse(encoded) as EncodedAgent;
   return {
     key,
@@ -206,6 +212,7 @@ export function decodeAgentDetail(key: string, encoded: string): AgentDetail {
     currentModeId,
     background,
     title,
+    parentAgentKey,
   };
 }
 

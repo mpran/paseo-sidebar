@@ -61,6 +61,7 @@ const detail = (id: string, workspace: string, fields: Partial<AgentDetail> = {}
   createdAt: 1,
   currentModeId: null,
   background: false,
+  parentAgentKey: null,
   title: `Agent ${id}`,
   ...fields,
 });
@@ -512,6 +513,21 @@ describe("Archive run", () => {
       }),
     )!;
     expect(plan.keptWork).toEqual(["Worker 1"]);
+  });
+
+  it("has no plan, and refuses every target, while an unlisted agent under the run's agent is busy", () => {
+    const under = (status: AgentDetail["status"]) =>
+      runsInput(finished(), coordinatorAgents, {
+        agents: [detail("a-r", "r"), detail("a-x", "elsewhere", { status, parentAgentKey: key("a-r") })],
+      });
+    for (const status of ["running", "initializing", "error"] as const) {
+      expect(planFor(under(status))).toBeNull();
+      expect(runArchiveStillOk(key("w1"), key("r"), under(status))).toBe(false);
+    }
+    for (const status of ["idle", "closed"] as const) {
+      expect(planFor(under(status))).not.toBeNull();
+      expect(runArchiveStillOk(key("w1"), key("r"), under(status))).toBe(true);
+    }
   });
 
   it("still archives the workers of a kept sub-coordinator, which stay below the run", () => {

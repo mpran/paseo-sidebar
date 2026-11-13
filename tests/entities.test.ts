@@ -165,6 +165,7 @@ describe("agent detail encoding", () => {
     currentModeId: "plan",
     background: false,
     title: "Fix rates",
+    parentAgent: ref("a0"),
     ...fields,
   });
 
@@ -180,7 +181,9 @@ describe("agent detail encoding", () => {
       currentModeId: "plan",
       background: false,
       title: "Fix rates",
+      parentAgentKey: ref("a0").key,
     });
+    expect(decodeAgentDetail(ref("a1").key, encodeAgentDetail(agent({ parentAgent: null }))).parentAgentKey).toBeNull();
   });
 
   it("keeps attention and drops unparsable times", () => {

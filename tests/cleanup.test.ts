@@ -81,6 +81,7 @@ const detailAgent = (id: string, workspace: string, fields: Partial<AgentDetail>
   createdAt: 1,
   currentModeId: null,
   background: false,
+  parentAgentKey: null,
   title: `Agent ${id}`,
   ...fields,
 });

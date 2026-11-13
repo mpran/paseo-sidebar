@@ -28,6 +28,7 @@ const detail = (id: string, workspace: string, fields: Partial<AgentDetail> = {}
   createdAt: null,
   currentModeId: null,
   background: false,
+  parentAgentKey: null,
   title: null,
   ...fields,
 });
