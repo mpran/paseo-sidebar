@@ -426,8 +426,6 @@ export interface CleanupResult {
   sections: SectionNode[];
   /** The family whose error hides what's safe: git first, then PR; null when both are healthy. */
   unavailable: "git" | "pr" | null;
-  /** Every open workspace: the strip's M. */
-  total: number;
   /** Holds work reasons by workspace ref key, for search. */
   searchText: ReadonlyMap<string, string>;
 }
@@ -502,14 +500,15 @@ export function cleanupSections(
     );
   }
   const unavailable = !input.health.git ? "git" : !input.health.pr ? "pr" : null;
-  return { sections, unavailable, total: workspaces.length, searchText };
+  return { sections, unavailable, searchText };
 }
 
-/** "3 of 12 open can go · 2 hold work", counting what's listed. */
-export function cleanupStrip(sections: readonly SectionNode[], total: number): string {
+/** "3 of 12 open can go · 2 hold work", counting what's listed: M is every listed row. */
+export function cleanupStrip(sections: readonly SectionNode[]): string {
   const count = (id: CleanupSectionId) =>
     sections.find((section) => section.key === cleanupSectionKey(id))?.count ?? 0;
   const go = CAN_GO.reduce((sum, id) => sum + count(id), 0);
+  const total = sections.reduce((sum, section) => sum + section.count, 0);
   return `${go} of ${total} open can go · ${count("holds")} hold work`;
 }
 

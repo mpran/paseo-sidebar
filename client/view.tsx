@@ -1710,7 +1710,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     ship && !ship.unavailable
       ? shipStrip(sectionSearch.sections)
       : cleanup && !cleanup.unavailable && feedLoaded
-        ? cleanupStrip(sectionSearch.sections, cleanup.total)
+        ? cleanupStrip(sectionSearch.sections)
         : "";
 
   const menuRow = menu ? rowByKey.get(menu.key) : undefined;

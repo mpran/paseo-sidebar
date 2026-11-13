@@ -595,7 +595,7 @@ describe("Archive all", () => {
 });
 
 describe("cleanupStrip, notice and empty", () => {
-  it("counts the first three sections against every open workspace, and holds work", () => {
+  it("counts the four sections that can go against every listed row, and holds work", () => {
     const workspaces = [
       ws("a", "brain"),
       ws("b", "brain"),
@@ -610,8 +610,19 @@ describe("cleanupStrip, notice and empty", () => {
       }),
       [],
     );
-    expect(cleanupStrip(result.sections, result.total)).toBe("3 of 5 open can go · 1 hold work");
-    expect(cleanupStrip([], 0)).toBe("0 of 0 open can go · 0 hold work");
+    expect(cleanupStrip(result.sections)).toBe("3 of 4 open can go · 1 hold work");
+    expect(cleanupStrip([])).toBe("0 of 0 open can go · 0 hold work");
+  });
+
+  it("counts M from the rows a search leaves", () => {
+    const workspaces = [ws("a", "brain"), ws("b", "lookout"), ws("c", "lookout")];
+    const data = cleanupInput(workspaces, {
+      prs: { a: pr(), b: pr(), c: pr() },
+      gits: { c: git(true, 0) },
+    });
+    const { sections } = cleanupSections(data, []);
+    const searched = searchSections(sections, ["lookout"], new Map(), data.index).sections;
+    expect(cleanupStrip(searched)).toBe("1 of 2 open can go · 1 hold work");
   });
 
   it("explains what's missing while a family is in error", () => {
