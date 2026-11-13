@@ -64,6 +64,8 @@ export type QueueAction =
     }
   /** Opens the agent: plans, open questions, Reply… and Open to answer. Never sends. */
   | { id: "openAgent"; label: string; icon: string | null; kind: ActionKind; agentKey: string }
+  /** Catch up's Mark seen: an icon-only ghost button; `label` is its tooltip. */
+  | { id: "seen"; label: string; icon: string; kind: ActionKind; iconOnly: true }
   /** Archive run: archives the finished run's members, then the run; the plan is made at press. */
   | { id: "archiveRun"; label: string; icon: string | null; kind: ActionKind; rootKey: string }
   | {
@@ -110,6 +112,10 @@ export interface QueueRow {
   bar?: { segments: readonly { indicator: Indicator; count: number }[]; label: string };
   /** The title in medium weight, e.g. a run's header. */
   strong?: true;
+  /** Catch up: the user has seen this change; the row renders faded. */
+  seen?: true;
+  /** Catch up's Gone: a baseline entry no longer open. Struck title, not pressable, no menu. */
+  gone?: true;
 }
 
 /**

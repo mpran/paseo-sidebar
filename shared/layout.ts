@@ -125,7 +125,7 @@ const viewShape = z.object({
 });
 
 /** `.catch(undefined)` leaves the key with an undefined value, which `z.json()` rejects. */
-function withoutUndefined<T>(value: T): T {
+export function withoutUndefined<T>(value: T): T {
   if (Array.isArray(value)) return value.map(withoutUndefined) as T;
   if (typeof value !== "object" || value === null) return value;
   const out: Record<string, unknown> = {};
