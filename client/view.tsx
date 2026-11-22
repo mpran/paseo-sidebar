@@ -226,6 +226,7 @@ import {
   usePrSearchText,
 } from "./use-pr-feed";
 import { useTerminalData } from "./use-terminals";
+import { viewCommands } from "./view-commands";
 import { CatchupDocument, NO_CATCHUP, useViewState } from "./use-view-state";
 import {
   type ContextMenuPoint,
@@ -1455,6 +1456,43 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     },
     [show, switchMode, expand, focusSoon],
   );
+
+  const indexRef = useRef(index);
+  indexRef.current = index;
+  /** Command Center's Move project to folder…: the picker as a sheet, since no row anchors it. */
+  const moveProjectFromCommand = useCallback(
+    (projectKey: string) => {
+      const name = indexRef.current.projectName.get(projectKey);
+      if (name === undefined) {
+        show({ message: "This project isn't in the folder tree", error: true });
+        return;
+      }
+      setMenu(null);
+      setChoice(null);
+      setPicker({
+        kind: "move",
+        subject: {
+          kind: "project",
+          key: projectKey,
+          name,
+          folderId: indexRef.current.folderOf.get(projectKey) ?? null,
+        },
+        anchor: null,
+      });
+    },
+    [show],
+  );
+  // A command held while the view was away waits for the tree, so its workspace can be found.
+  const commandsReady = viewReady && editable && allEntities.workspaces.length > 0;
+  const commandHandlers = useRef({ showInFolders, moveProjectFromCommand });
+  commandHandlers.current = { showInFolders, moveProjectFromCommand };
+  useEffect(() => {
+    if (!commandsReady) return;
+    return viewCommands.listen((command) => {
+      if (command.type === "showInFolders") commandHandlers.current.showInFolders(command.workspaceKey);
+      else commandHandlers.current.moveProjectFromCommand(command.projectKey);
+    });
+  }, [commandsReady]);
 
   /** Ship's Answer: Inbox, Requests open, that workspace's first request row revealed. */
   const answerInInbox = useCallback(
