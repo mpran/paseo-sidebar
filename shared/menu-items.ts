@@ -253,7 +253,7 @@ export function displayMenu(prefs: ViewPrefs, touch: boolean): ChoiceEntry[] {
     ]);
   groups.push([
     { type: "header", label: "Background workspaces" },
-    radio("Hide", "background", "hide"),
+    radio("Hide", "background", "hide", "A coordinator's background workers stay with it"),
     radio("Show", "background", "show", "Workspaces of background agents"),
   ]);
   if (!touch)

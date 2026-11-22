@@ -121,20 +121,53 @@ describe("workspace encoding", () => {
 
 describe("shownWorkspaces", () => {
   const ws = (key: string, background: boolean) => ({ key, background });
+  const none = new Map<string, string>();
 
   it("leaves out background workspaces, as Paseo's sidebar does", () => {
     const list = [ws("a", false), ws("b", true), ws("c", false)];
-    expect(shownWorkspaces(list, false).map((item) => item.key)).toEqual(["a", "c"]);
+    expect(shownWorkspaces(list, none, false).map((item) => item.key)).toEqual(["a", "c"]);
   });
 
   it("keeps every workspace while Show background is on", () => {
     const list = [ws("a", false), ws("b", true)];
-    expect(shownWorkspaces(list, true)).toBe(list);
+    expect(shownWorkspaces(list, none, true)).toBe(list);
   });
 
   it("returns the same list when nothing is hidden, so memoized readers keep identity", () => {
     const list = [ws("a", false), ws("c", false)];
-    expect(shownWorkspaces(list, false)).toBe(list);
+    expect(shownWorkspaces(list, none, false)).toBe(list);
+  });
+
+  it("keeps a visible coordinator's background workers, so they stay nested under it", () => {
+    const list = [ws("coord", false), ws("worker", true), ws("nested", true)];
+    const coordinators = new Map([
+      ["worker", "coord"],
+      ["nested", "worker"],
+    ]);
+    expect(shownWorkspaces(list, coordinators, false).map((item) => item.key)).toEqual([
+      "coord",
+      "worker",
+      "nested",
+    ]);
+  });
+
+  it("keeps a background coordinator that has a visible worker, so the worker isn't flattened", () => {
+    const list = [ws("coord", true), ws("helper", true), ws("worker", false)];
+    const coordinators = new Map([
+      ["helper", "coord"],
+      ["worker", "coord"],
+    ]);
+    expect(shownWorkspaces(list, coordinators, false).map((item) => item.key)).toEqual([
+      "coord",
+      "helper",
+      "worker",
+    ]);
+  });
+
+  it("hides a coordinator group that is background throughout", () => {
+    const list = [ws("coord", true), ws("worker", true), ws("other", false)];
+    const coordinators = new Map([["worker", "coord"]]);
+    expect(shownWorkspaces(list, coordinators, false).map((item) => item.key)).toEqual(["other"]);
   });
 });
 
@@ -276,5 +309,19 @@ describe("agent title encoding", () => {
     expect(hasSearchableTitle(titled("a", "w", null))).toBe(false);
     expect(hasSearchableTitle(titled("a", "w", "   "))).toBe(false);
     expect(hasSearchableTitle(titled("a", "w", "Helper", true))).toBe(false);
+  });
+});
+
+describe("shownWorkspaces: cycles", () => {
+  it("ends a coordinator chain that loops instead of spinning", () => {
+    const list = [
+      { key: "a", background: true },
+      { key: "b", background: false },
+    ];
+    const coordinators = new Map([
+      ["a", "b"],
+      ["b", "a"],
+    ]);
+    expect(shownWorkspaces(list, coordinators, false).map((item) => item.key)).toContain("b");
   });
 });

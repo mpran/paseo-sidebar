@@ -375,7 +375,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   );
   const showBackground = prefs.background === "show";
   const entities = useMemo(() => {
-    const workspaces = shownWorkspaces(allEntities.workspaces, showBackground);
+    const workspaces = shownWorkspaces(
+      allEntities.workspaces,
+      coordinatorMap(allEntities.workspaces, allEntities.agents),
+      showBackground,
+    );
     return workspaces === allEntities.workspaces ? allEntities : { ...allEntities, workspaces };
   }, [allEntities, showBackground]);
   const mode = prefs.mode;
@@ -1507,7 +1511,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     const { command, at } = heldCommand;
     if (
       command.type === "showInFolders" &&
-      !showBackground &&
+      !workspaceByKey.has(command.workspaceKey) &&
       allWorkspaceByKey.get(command.workspaceKey)?.background
     ) {
       setHeldCommand(null);
@@ -1546,7 +1550,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     commandTick,
     tree,
     index,
-    showBackground,
+    workspaceByKey,
     allWorkspaceByKey,
     editable,
     showInFolders,

@@ -134,13 +134,36 @@ export function decodeWorkspace(key: string, encoded: string): WorkspaceInfo {
   };
 }
 
-/** Paseo's sidebar hides background workspaces unless Show background is on; so does this view. */
-export function shownWorkspaces<T extends { readonly background: boolean }>(
+/**
+ * Paseo's sidebar hides background workspaces unless Show background is on. Here a coordinator
+ * and its workers go together: a group stays while any of its workspaces isn't background, so a
+ * visible coordinator keeps its background helpers nested, and a visible worker keeps its
+ * background coordinator. `coordinators` maps a worker's key to its coordinator's.
+ */
+export function shownWorkspaces<T extends { readonly key: string; readonly background: boolean }>(
   workspaces: readonly T[],
+  coordinators: ReadonlyMap<string, string>,
   showBackground: boolean,
 ): readonly T[] {
   if (showBackground || !workspaces.some((workspace) => workspace.background)) return workspaces;
-  return workspaces.filter((workspace) => !workspace.background);
+  const root = (key: string): string => {
+    const seen = new Set([key]);
+    let current = key;
+    let next = coordinators.get(current);
+    while (next !== undefined && !seen.has(next)) {
+      seen.add(next);
+      current = next;
+      next = coordinators.get(current);
+    }
+    return current;
+  };
+  const visibleRoots = new Set(
+    workspaces.filter((workspace) => !workspace.background).map((workspace) => root(workspace.key)),
+  );
+  const shown = workspaces.filter(
+    (workspace) => !workspace.background || visibleRoots.has(root(workspace.key)),
+  );
+  return shown.length === workspaces.length ? workspaces : shown;
 }
 
 export function encodeAgent(agent: { readonly workspace: { readonly key: string } }): string {
