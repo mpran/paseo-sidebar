@@ -1350,7 +1350,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         name: row.node.title,
         keyboard,
       };
-      setPendingLabels(pendingFor(row.node.workspaceKey));
+      const workspaceKey = row.node.workspaceKey;
+      // Reopened on the same workspace: its changes still in flight keep showing.
+      setPendingLabels((current) =>
+        current.workspaceKey === workspaceKey ? current : pendingFor(workspaceKey),
+      );
       if (touch) {
         setPicker({ ...base, anchor: null });
         return;
@@ -1515,10 +1519,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     }
     const projectName =
       command.type === "moveProject" ? index.projectName.get(command.projectKey) : undefined;
+    // A move also waits for the folders themselves to load.
     const found =
       command.type === "showInFolders"
         ? revealPath(tree, command.workspaceKey) !== null
-        : projectName !== undefined;
+        : projectName !== undefined && editable;
     const waited = Date.now() - at;
     const step = commandStep({ found, waitedMs: waited });
     if (step === "wait") {
@@ -1543,6 +1548,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     index,
     showBackground,
     allWorkspaceByKey,
+    editable,
     showInFolders,
     moveProjectFromCommand,
     show,
@@ -2603,7 +2609,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       onToggle={(choice) => setLabel(labelTarget.workspaceKey, choice)}
       onCreate={(name) => {
         const choice = newLabel(name, labelRows);
-        if (choice && !choice.assigned) setLabel(labelTarget.workspaceKey, choice);
+        const row = choice && labelRows.find((item) => labelKey(item.name) === labelKey(choice.name));
+        // An existing label waits for its call like a press does.
+        if (choice && !choice.assigned && !row?.pending) setLabel(labelTarget.workspaceKey, choice);
       }}
       onClose={closePicker}
     />

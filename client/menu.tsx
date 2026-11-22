@@ -441,8 +441,9 @@ export function LabelPickerList({
 }) {
   const [value, setValue] = useState("");
   const field = useRef<NativeTextInput | null>(null);
-  // Keyboard-opened with labels: the first label takes focus. Otherwise the field does.
-  const listFocus = autoFocus && choices.length > 0;
+  // Keyboard-opened with labels: the first label takes focus. Otherwise the field does. Decided
+  // once: a label created from the field mustn't pull focus into the list.
+  const [listFocus] = useState(() => autoFocus && choices.length > 0);
   const { register, keyProps, focusFirst } = useItemFocus(listFocus, onClose, () =>
     field.current?.focus(),
   );
