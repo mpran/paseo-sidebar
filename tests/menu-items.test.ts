@@ -45,17 +45,21 @@ describe("menuFor", () => {
     );
   });
 
-  it("lists workspace actions and hides Copy branch name without a branch", () => {
+  it("lists workspace actions, with Copy path always and Copy branch name only with a branch", () => {
     expect(ids(menuFor({ kind: "workspace", pinned: false, branch: "main" }))).toEqual([
       "rename",
       "pin",
+      "labels",
       "copyBranch",
+      "copyPath",
       "—",
       "archive",
     ]);
     expect(ids(menuFor({ kind: "workspace", pinned: true, branch: null }))).toEqual([
       "rename",
       "pin",
+      "labels",
+      "copyPath",
       "—",
       "archive",
     ]);
@@ -63,13 +67,28 @@ describe("menuFor", () => {
       expect.objectContaining({ id: "pin", label: "Unpin" }),
     );
   });
+  it("hints Labels with the workspace's labels", () => {
+    const labels = (assigned?: readonly string[]) =>
+      menuFor({ kind: "workspace", pinned: false, branch: null, labels: assigned }).find(
+        (entry) => entry.type === "item" && entry.id === "labels",
+      );
+    expect(labels(["Urgent", "client"])).toEqual({
+      type: "item",
+      id: "labels",
+      label: "Labels…",
+      icon: "Tag",
+      hint: "Urgent, client",
+    });
+    expect(labels([])).toEqual({ type: "item", id: "labels", label: "Labels…", icon: "Tag" });
+    expect(labels()).toEqual({ type: "item", id: "labels", label: "Labels…", icon: "Tag" });
+  });
 });
 
 describe("menuFor: views", () => {
   it("adds Show in folders to rows outside the folder tree", () => {
     expect(
       ids(menuFor({ kind: "workspace", pinned: false, branch: "main", showInFolders: true })),
-    ).toEqual(["rename", "pin", "showInFolders", "copyBranch", "—", "archive"]);
+    ).toEqual(["rename", "pin", "labels", "showInFolders", "copyBranch", "copyPath", "—", "archive"]);
     expect(
       menuFor({ kind: "workspace", pinned: false, branch: null, showInFolders: true }),
     ).toContainEqual(
@@ -82,14 +101,16 @@ describe("menuFor: views", () => {
     expect(ids(menuFor({ kind: "workspace", pinned: false, branch: "main", pr }))).toEqual([
       "rename",
       "pin",
+      "labels",
       "openPr",
       "copyBranch",
+      "copyPath",
       "—",
       "archive",
     ]);
     expect(
       ids(menuFor({ kind: "workspace", pinned: false, branch: null, showInFolders: true, pr })),
-    ).toEqual(["rename", "pin", "showInFolders", "openPr", "—", "archive"]);
+    ).toEqual(["rename", "pin", "labels", "showInFolders", "openPr", "copyPath", "—", "archive"]);
     expect(menuFor({ kind: "workspace", pinned: false, branch: null, pr })).toContainEqual({
       type: "item",
       id: "openPr",
@@ -100,6 +121,8 @@ describe("menuFor: views", () => {
     expect(ids(menuFor({ kind: "workspace", pinned: false, branch: null, pr: null }))).toEqual([
       "rename",
       "pin",
+      "labels",
+      "copyPath",
       "—",
       "archive",
     ]);

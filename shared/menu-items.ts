@@ -13,6 +13,8 @@ export type MenuAction =
   | "removeFromFolder"
   | "openPr"
   | "copyBranch"
+  | "copyPath"
+  | "labels"
   | "archive";
 
 export type MenuEntry =
@@ -38,6 +40,8 @@ export type MenuSubject =
       showInFolders?: boolean;
       /** The workspace's pull request; null while the PR feed is in error. */
       pr?: { number: number; state: PrState } | null;
+      /** Label names it carries. */
+      labels?: readonly string[];
     }
   | { kind: "section"; expanded: boolean; project: boolean };
 
@@ -90,6 +94,13 @@ export function menuFor(subject: MenuSubject): MenuEntry[] {
           label: subject.pinned ? "Unpin" : "Pin",
           icon: subject.pinned ? "PinOff" : "Pin",
         },
+        {
+          type: "item",
+          id: "labels",
+          label: "Labels…",
+          icon: "Tag",
+          ...(subject.labels && subject.labels.length > 0 ? { hint: subject.labels.join(", ") } : {}),
+        },
       ];
       if (subject.showInFolders)
         entries.push({
@@ -108,6 +119,7 @@ export function menuFor(subject: MenuSubject): MenuEntry[] {
         });
       if (subject.branch !== null)
         entries.push({ type: "item", id: "copyBranch", label: "Copy branch name", icon: "Copy" });
+      entries.push({ type: "item", id: "copyPath", label: "Copy path", icon: "Copy" });
       entries.push(separator, { type: "item", id: "archive", label: "Archive", icon: "Archive" });
       return entries;
     }

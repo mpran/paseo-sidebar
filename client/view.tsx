@@ -57,6 +57,15 @@ import {
 } from "../shared/confirm";
 import { type DragSubject, dropVerdict } from "../shared/drop";
 import { shownWorkspaces } from "../shared/entities";
+import {
+  type LabelChoice,
+  type PendingLabels,
+  labelChoices,
+  labelKey,
+  newLabel,
+  unsettled,
+  withPending,
+} from "../shared/labels";
 import type { Size } from "../shared/geometry";
 import { shownRisk } from "../shared/git";
 import {
@@ -187,7 +196,15 @@ import {
 import { Composer } from "./composer";
 import { ConfirmDialog } from "./confirm";
 import { InlineName } from "./inline-name";
-import { type Anchor, ChoiceList, FolderPickerList, MenuList, Popover, Sheet } from "./menu";
+import {
+  type Anchor,
+  ChoiceList,
+  FolderPickerList,
+  LabelPickerList,
+  MenuList,
+  Popover,
+  Sheet,
+} from "./menu";
 import { QueueEmpty, QueueFooter, Strip } from "./queues";
 import { Divider, EmptyRow, INDENT, Row, RowContext, type RowEnvironment, rowName } from "./rows";
 import { ClockContext, useMinuteClock } from "./use-clock";
@@ -226,9 +243,24 @@ import {
 
 type NodeRow = Exclude<TreeRow, { kind: "empty" }>;
 
+const NO_PENDING_LABELS: PendingLabels = new Map();
+
 type MoveSubject =
   | { kind: "folder"; id: string; name: string }
   | { kind: "project"; key: string; name: string; folderId: string | null };
+
+/** The open picker: where a folder or project moves, or a workspace's labels. */
+type Picker =
+  | { kind: "move"; subject: MoveSubject; anchor: Anchor | null }
+  | {
+      kind: "labels";
+      workspaceKey: string;
+      /** The row it opened from, for focus on close. */
+      key: string;
+      name: string;
+      anchor: Anchor | null;
+      keyboard: boolean;
+    };
 
 type Edit =
   | { kind: "folder"; key: string; folderId: string; initial: string }
@@ -365,6 +397,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const workspaceByKey = useMemo(
     () => new Map(entities.workspaces.map((workspace) => [workspace.key, workspace])),
     [entities.workspaces],
+  );
+  /** Background workspaces too: their labels count in the picker. */
+  const allWorkspaceByKey = useMemo(
+    () => new Map(allEntities.workspaces.map((workspace) => [workspace.key, workspace])),
+    [allEntities.workspaces],
   );
 
   // ---------------------------------------------------------------- queue data
@@ -789,9 +826,9 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const [menu, setMenu] = useState<{ key: string; anchor: Anchor | null; keyboard: boolean } | null>(
     null,
   );
-  const [picker, setPicker] = useState<{ subject: MoveSubject; anchor: Anchor | null } | null>(
-    null,
-  );
+  const [picker, setPicker] = useState<Picker | null>(null);
+  /** The label picker's changes its workspace's live labels don't show yet. */
+  const [pendingLabels, setPendingLabels] = useState<PendingLabels>(NO_PENDING_LABELS);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [keyboardActive, setKeyboardActive] = useState(false);
@@ -977,6 +1014,59 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       }
     },
     [entities.workspaceRefs, paseo, show],
+  );
+
+  // ---------------------------------------------------------------- labels
+
+  const labelTarget = picker?.kind === "labels" ? picker : null;
+  const labelWorkspace = labelTarget ? allWorkspaceByKey.get(labelTarget.workspaceKey) : undefined;
+  const labelHost = labelTarget ? allEntities.workspaceRefs.get(labelTarget.workspaceKey)?.hostId : undefined;
+  const liveLabels = useMemo<LabelChoice[]>(() => {
+    if (!labelWorkspace || labelHost === undefined) return [];
+    const onHost = allEntities.workspaces
+      .filter(
+        (workspace) =>
+          workspace.key !== labelWorkspace.key &&
+          allEntities.workspaceRefs.get(workspace.key)?.hostId === labelHost,
+      )
+      .map((workspace) => workspace.labels);
+    return labelChoices({ assigned: labelWorkspace.labels, onHost });
+  }, [labelWorkspace, labelHost, allEntities]);
+  const assignedRef = useRef<readonly string[]>([]);
+  assignedRef.current = labelWorkspace?.labels ?? [];
+  const labelRows = useMemo(
+    () => withPending(liveLabels, unsettled(pendingLabels, labelWorkspace?.labels ?? [])),
+    [liveLabels, pendingLabels, labelWorkspace],
+  );
+
+  const setLabel = useCallback(
+    (workspaceKey: string, choice: LabelChoice) => {
+      const ref = allEntities.workspaceRefs.get(workspaceKey);
+      if (!ref) return;
+      const key = labelKey(choice.name);
+      const assigned = !choice.assigned;
+      setPendingLabels((current) => {
+        const next = new Map(unsettled(current, assignedRef.current));
+        next.set(key, { name: choice.name, assigned });
+        return next;
+      });
+      paseo.workspaces
+        .ref(ref)
+        .setLabel(choice.name, { assigned })
+        .catch((error: unknown) => {
+          setPendingLabels((current) => {
+            if (!current.has(key)) return current;
+            const next = new Map(current);
+            next.delete(key);
+            return next;
+          });
+          show({
+            message: `Couldn't ${assigned ? "add" : "remove"} ${quoted(choice.name)}: ${message(error)}`,
+            error: true,
+          });
+        });
+    },
+    [allEntities.workspaceRefs, paseo, show],
   );
 
   /** Called straight from the press, so the browser allows the new tab. */
@@ -1169,6 +1259,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     const current = pickerRef.current;
     if (!current) return;
     setPicker(null);
+    if (current.kind === "labels") {
+      if (current.keyboard || keyboardRef.current) refocus(current.key);
+      return;
+    }
     if (keyboardRef.current)
       refocus(
         current.subject.kind === "folder"
@@ -1226,10 +1320,30 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         };
       else return;
       if (touch) {
-        setPicker({ subject, anchor: null });
+        setPicker({ kind: "move", subject, anchor: null });
         return;
       }
-      rowAnchor(row.key, (anchor) => setPicker({ subject, anchor }), { x: 36, y: 2 });
+      rowAnchor(row.key, (anchor) => setPicker({ kind: "move", subject, anchor }), { x: 36, y: 2 });
+    },
+    [touch, rowAnchor],
+  );
+
+  const openLabels = useCallback(
+    (row: NodeRow, keyboard: boolean) => {
+      if (row.kind !== "workspace") return;
+      const base = {
+        kind: "labels" as const,
+        workspaceKey: row.node.workspaceKey,
+        key: row.key,
+        name: row.node.title,
+        keyboard,
+      };
+      setPendingLabels(NO_PENDING_LABELS);
+      if (touch) {
+        setPicker({ ...base, anchor: null });
+        return;
+      }
+      rowAnchor(row.key, (anchor) => setPicker({ ...base, anchor }), { x: 36, y: 2 });
     },
     [touch, rowAnchor],
   );
@@ -1429,6 +1543,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         action === "move" ||
         action === "newSubfolder" ||
         action === "delete" ||
+        action === "labels" ||
         action === "archive";
       const keyboard = opened?.keyboard ?? false;
       if (opened?.keyboard && !opensEditor) refocus(row.key);
@@ -1508,6 +1623,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
             const pr = prStore.pr(workspace.workspaceKey);
             if (pr) openPr(pr.url);
           }
+          else if (action === "labels") next(() => openLabels(row, keyboard));
           else if (action === "copyBranch" && workspace.branch) {
             const branch = workspace.branch;
             copyText(branch).then(
@@ -1515,6 +1631,14 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
               (error: unknown) =>
                 show({ message: `Couldn't copy the branch: ${message(error)}`, error: true }),
             );
+          } else if (action === "copyPath") {
+            const directory = allWorkspaceByKey.get(workspace.workspaceKey)?.directory;
+            if (directory)
+              copyText(directory).then(
+                () => show({ message: `Copied ${directory}` }),
+                (error: unknown) =>
+                  show({ message: `Couldn't copy the path: ${message(error)}`, error: true }),
+              );
           } else if (action === "archive") {
             // Queue rows know what archiving would lose, or warn that they don't, and re-check
             // it at confirm.
@@ -1557,6 +1681,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       moveTo,
       navigation,
       openPicker,
+      openLabels,
+      allWorkspaceByKey,
       openPr,
       prStore,
       refocus,
@@ -2314,6 +2440,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
                   branch: menuRow.node.branch,
                   showInFolders: menuRow.node.detail !== undefined,
                   pr: menuPr,
+                  labels: allWorkspaceByKey.get(menuRow.node.workspaceKey)?.labels ?? [],
                 }
               : {
                   kind: "section",
@@ -2340,7 +2467,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       />
     ) : null;
 
-  const pickerSubject = picker?.subject;
+  const pickerSubject = picker?.kind === "move" ? picker.subject : undefined;
   const pickerList = pickerSubject ? (
     <FolderPickerList
       title={touch ? null : `Move ${quoted(pickerSubject.name)} to…`}
@@ -2363,6 +2490,22 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       onSelect={(folderId) => {
         setPicker(null);
         void moveTo(pickerSubject, folderId);
+      }}
+      onClose={closePicker}
+    />
+  ) : null;
+
+  const labelList = labelTarget ? (
+    <LabelPickerList
+      title={touch ? null : `Labels on ${quoted(labelTarget.name)}`}
+      choices={labelRows}
+      theme={theme}
+      compact={touch}
+      autoFocus={labelTarget.keyboard}
+      onToggle={(choice) => setLabel(labelTarget.workspaceKey, choice)}
+      onCreate={(name) => {
+        const choice = newLabel(name, labelRows);
+        if (choice && !choice.assigned) setLabel(labelTarget.workspaceKey, choice);
       }}
       onClose={closePicker}
     />
@@ -2835,7 +2978,25 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
           onCancel={() => closeConfirm(false)}
         />
       ) : null}
-      {picker && pickerList ? (
+      {labelTarget && labelList ? (
+        touch || !labelTarget.anchor ? (
+          <Sheet title={`Labels on ${quoted(labelTarget.name)}`} onClose={closePicker}>
+            {labelList}
+          </Sheet>
+        ) : (
+          <Popover
+            anchor={labelTarget.anchor}
+            bounds={size}
+            theme={theme}
+            width={260}
+            label="Labels"
+            onClose={closePicker}
+          >
+            {labelList}
+          </Popover>
+        )
+      ) : null}
+      {picker?.kind === "move" && pickerList ? (
         touch || !picker.anchor ? (
           <Sheet title={`Move ${quoted(picker.subject.name)} to…`} onClose={closePicker}>
             {pickerList}

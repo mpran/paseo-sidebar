@@ -1,8 +1,9 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { type Rect, type Size, placeAtAnchor, placeAtPoint } from "../shared/geometry";
+import type { LabelChoice } from "../shared/labels";
 import type { ChoiceEntry, MenuAction, MenuEntry } from "../shared/menu-items";
 import type { FolderOption } from "../shared/tree";
 import { focusNode, keyDownProps, watchDismiss } from "./web";
@@ -405,6 +406,98 @@ export function FolderPickerList({
           {footer}
         </Text>
       ) : null}
+    </View>
+  );
+}
+
+/**
+ * A workspace's labels: a press assigns or removes one and the list stays open; Enter in the field
+ * assigns the typed label, creating it on the host when it's new.
+ */
+export function LabelPickerList({
+  title,
+  choices,
+  theme,
+  compact,
+  autoFocus,
+  onToggle,
+  onCreate,
+  onClose,
+}: {
+  title: string | null;
+  choices: (LabelChoice & { pending: boolean })[];
+  theme: PluginTheme;
+  compact: boolean;
+  /** Opened from the keyboard: focus the first label rather than the field. */
+  autoFocus: boolean;
+  onToggle(choice: LabelChoice): void;
+  onCreate(name: string): void;
+  onClose(): void;
+}) {
+  const [value, setValue] = useState("");
+  const { register, keyProps } = useItemFocus(autoFocus, onClose);
+  const list = choices.map((choice, position) => (
+    <Item
+      key={choice.name.toLowerCase()}
+      icon={choice.assigned ? "Check" : null}
+      label={choice.name}
+      checked={choice.assigned}
+      disabled={choice.pending}
+      compact={compact}
+      theme={theme}
+      register={choice.pending ? undefined : register(position)}
+      onPress={() => onToggle(choice)}
+    />
+  ));
+  return (
+    <View>
+      {title ? <Header title={title} theme={theme} /> : null}
+      <TextInput
+        autoFocus={!autoFocus && !compact}
+        value={value}
+        placeholder="New label"
+        placeholderTextColor={theme.colors.foregroundMuted}
+        accessibilityLabel="New label"
+        autoCapitalize="none"
+        autoCorrect={false}
+        spellCheck={false}
+        returnKeyType="done"
+        submitBehavior="submit"
+        blurOnSubmit={false}
+        onChangeText={setValue}
+        onSubmitEditing={() => {
+          if (value.trim() === "") return;
+          onCreate(value);
+          setValue("");
+        }}
+        style={{
+          height: compact ? 36 : 26,
+          marginHorizontal: 4,
+          marginTop: 2,
+          marginBottom: choices.length > 0 ? 4 : 2,
+          paddingHorizontal: 6,
+          paddingVertical: 0,
+          borderWidth: 1,
+          borderRadius: 4,
+          borderColor: theme.colors.border,
+          backgroundColor: theme.colors.surface0,
+          color: theme.colors.foreground,
+          fontSize: compact ? 14 : 12,
+          ...noOutline,
+        }}
+      />
+      {choices.length === 0 ? (
+        <Text
+          selectable={false}
+          style={{ paddingHorizontal: 8, paddingVertical: 4, color: theme.colors.foregroundMuted, fontSize: 11 }}
+        >
+          No labels on this host yet. Type one and press Enter.
+        </Text>
+      ) : (
+        <View {...keyProps}>
+          {compact ? list : <ScrollView style={{ maxHeight: 300 }}>{list}</ScrollView>}
+        </View>
+      )}
     </View>
   );
 }
