@@ -21,6 +21,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { DragSubject } from "../shared/drop";
+import { showsHoverArchive } from "../shared/menu-items";
 import type { LinePart, QueueAction, QueueRow, Tone } from "../shared/queues";
 import {
   type CiSummary,
@@ -84,6 +85,8 @@ export interface RowEnvironment {
   openPr(url: string): void;
   /** A queue row's trailing action. */
   action(row: NodeRow, action: QueueAction): void;
+  /** The hover Archive: the same confirm as the menu's Archive. */
+  archive(row: NodeRow): void;
 }
 
 export const RowContext = createContext<RowEnvironment | null>(null);
@@ -588,6 +591,12 @@ export const Row = memo(function Row({
   // Catch up's Gone rows have no menu.
   const inert = row.kind === "workspace" && row.node.queue?.gone === true;
   const showKebab = !editing && !inert && (touch || hovered || focused || menuOpen);
+  const showArchive = showsHoverArchive(
+    { kind: row.kind, queue: row.kind === "workspace" && row.node.queue !== undefined },
+    { touch, hovered, editing },
+  );
+  // Room the hover buttons take at the end of the title line.
+  const buttonRoom = compact || !showKebab ? 0 : showArchive ? 40 : 18;
   let background: string | undefined;
   if (drop === "ok" || flash) background = theme.colors.surface2;
   else if (selected) background = theme.colors.surface2;
@@ -982,8 +991,8 @@ export const Row = memo(function Row({
           marginLeft: 8,
           height: 16,
           flexShrink: 0,
-          // Leave room for the hover ⋯ so it never covers the count.
-          marginRight: !compact && showKebab ? 18 : 0,
+          // Leave room for the hover buttons so they never cover the count.
+          marginRight: buttonRoom,
         }}
       >
         {prMini}
@@ -1004,6 +1013,31 @@ export const Row = memo(function Row({
         {trailTime}
       </View>
     ) : null;
+
+  const archiveButton = showArchive ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Archive ${rowName(row)}`}
+      focusable={false}
+      onPress={() => env.archive(row)}
+      style={(state) => ({
+        position: "absolute",
+        right: 30,
+        top: twoLines ? 8 : dense ? 1 : 2,
+        width: 22,
+        height: 22,
+        borderRadius: 5,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor:
+          (state as { hovered?: boolean }).hovered || state.pressed
+            ? theme.colors.surface2
+            : background,
+      })}
+    >
+      <Icon name="Archive" size={14} color={muted} />
+    </Pressable>
+  ) : null;
 
   const kebab = showKebab ? (
     <Pressable
@@ -1131,6 +1165,7 @@ export const Row = memo(function Row({
           {agentText}
         </View>
         {editing ? null : trail}
+        {archiveButton}
         {kebab}
       </Pressable>
     </View>

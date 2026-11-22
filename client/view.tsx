@@ -2062,6 +2062,10 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     openPr(url: string) {
       openPr(url);
     },
+    archive(row: NodeRow) {
+      setPicker(null);
+      select(row, "archive");
+    },
     drop(folderId: string | null) {
       const current = dragRef.current;
       handlers.dragEnd();
@@ -2096,6 +2100,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       drop: (folderId) => latest.current.drop(folderId),
       openPr: (url) => latest.current.openPr(url),
       action: (row, action) => latest.current.action(row, action),
+      archive: (row) => latest.current.archive(row),
     }),
     [theme, compact, touch, dense, dragEnabled],
   );

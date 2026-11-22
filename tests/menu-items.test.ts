@@ -7,6 +7,7 @@ import {
   menuFor,
   modeLabel,
   modeMenu,
+  showsHoverArchive,
   touchMenus,
 } from "../shared/menu-items";
 
@@ -367,5 +368,29 @@ describe("touchMenus", () => {
 
   it("is off on desktop web", () => {
     expect(touchMenus(false, "web")).toBe(false);
+  });
+});
+
+describe("showsHoverArchive", () => {
+  const pointer = { touch: false, hovered: true, editing: false };
+
+  it("shows on a hovered workspace row on a pointer layout", () => {
+    expect(showsHoverArchive({ kind: "workspace", queue: false }, pointer)).toBe(true);
+  });
+
+  it("stays off queue rows, which have their own action", () => {
+    expect(showsHoverArchive({ kind: "workspace", queue: true }, pointer)).toBe(false);
+  });
+
+  it("stays off folders, projects and section headers", () => {
+    for (const kind of ["folder", "project", "section"] as const)
+      expect(showsHoverArchive({ kind, queue: false }, pointer)).toBe(false);
+  });
+
+  it("needs the pointer over the row, outside touch layouts and renaming", () => {
+    const row = { kind: "workspace", queue: false } as const;
+    expect(showsHoverArchive(row, { ...pointer, hovered: false })).toBe(false);
+    expect(showsHoverArchive(row, { ...pointer, touch: true })).toBe(false);
+    expect(showsHoverArchive(row, { ...pointer, editing: true })).toBe(false);
   });
 });

@@ -138,6 +138,17 @@ export function menuFor(subject: MenuSubject): MenuEntry[] {
   }
 }
 
+/**
+ * The one-press Archive beside the hovered ⋯, as Paseo's sidebar has: workspace rows on pointer
+ * layouts. Queue rows leave it out; their trailing action already says what to do.
+ */
+export function showsHoverArchive(
+  row: { kind: "folder" | "project" | "workspace" | "section"; queue: boolean },
+  state: { touch: boolean; hovered: boolean; editing: boolean },
+): boolean {
+  return row.kind === "workspace" && !row.queue && !state.touch && state.hovered && !state.editing;
+}
+
 /** The view switcher and Display menus: radio choices that each set one preference. */
 export type ChoiceEntry =
   | { type: "header"; label: string }
