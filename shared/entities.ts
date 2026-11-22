@@ -18,6 +18,9 @@ export interface WorkspaceFields {
   readonly statusEnteredAt: string | null;
   readonly lastPromptAt: string | null;
   readonly createdAt: string | null;
+  readonly background: boolean;
+  readonly directory: string;
+  readonly labels: readonly string[];
 }
 
 type EncodedWorkspace = [
@@ -33,6 +36,9 @@ type EncodedWorkspace = [
   string | null,
   string | null,
   string | null,
+  boolean,
+  string,
+  readonly string[],
 ];
 
 export function encodeWorkspace(workspace: WorkspaceFields): string {
@@ -49,6 +55,9 @@ export function encodeWorkspace(workspace: WorkspaceFields): string {
     workspace.statusEnteredAt,
     workspace.lastPromptAt,
     workspace.createdAt,
+    workspace.background,
+    workspace.directory,
+    workspace.labels,
   ];
   return JSON.stringify(fields);
 }
@@ -101,6 +110,9 @@ export function decodeWorkspace(key: string, encoded: string): WorkspaceInfo {
     statusEnteredAt,
     lastPromptAt,
     createdAt,
+    background,
+    directory,
+    labels,
   ] = JSON.parse(encoded) as EncodedWorkspace;
   return {
     key,
@@ -116,7 +128,19 @@ export function decodeWorkspace(key: string, encoded: string): WorkspaceInfo {
     statusEnteredAt: parseTime(statusEnteredAt),
     lastPromptAt: parseTime(lastPromptAt),
     createdAt: parseTime(createdAt),
+    background,
+    directory,
+    labels: [...labels],
   };
+}
+
+/** Paseo's sidebar hides background workspaces unless Show background is on; so does this view. */
+export function shownWorkspaces<T extends { readonly background: boolean }>(
+  workspaces: readonly T[],
+  showBackground: boolean,
+): readonly T[] {
+  if (showBackground || !workspaces.some((workspace) => workspace.background)) return workspaces;
+  return workspaces.filter((workspace) => !workspace.background);
 }
 
 export function encodeAgent(agent: { readonly workspace: { readonly key: string } }): string {

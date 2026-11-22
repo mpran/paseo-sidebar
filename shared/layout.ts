@@ -87,6 +87,7 @@ export const GROUP_BYS = ["folder", "project", "status", "recency"] as const;
 export const SHOWN_ABOVE = ["keep", "dim", "hide"] as const;
 export const FOLDER_STATUSES = ["dot", "counts"] as const;
 export const DENSITIES = ["comfortable", "compact"] as const;
+export const BACKGROUNDS = ["hide", "show"] as const;
 
 export type ViewMode = (typeof VIEW_MODES)[number];
 export type QueueMode = (typeof QUEUE_MODES)[number];
@@ -101,6 +102,7 @@ export type GroupBy = (typeof GROUP_BYS)[number];
 export type ShownAbove = (typeof SHOWN_ABOVE)[number];
 export type FolderStatus = (typeof FOLDER_STATUSES)[number];
 export type Density = (typeof DENSITIES)[number];
+export type Background = (typeof BACKGROUNDS)[number];
 
 /** An optional choice; a value this version doesn't know is dropped, not a parse error. */
 function choice<const T extends readonly [string, ...string[]]>(values: T) {
@@ -120,6 +122,7 @@ const viewShape = z.object({
   shownAbove: choice(SHOWN_ABOVE),
   folderStatus: choice(FOLDER_STATUSES),
   density: choice(DENSITIES),
+  background: choice(BACKGROUNDS),
   collapsed: z.array(z.string()).optional().catch(undefined),
   opened: z.array(z.string()).optional().catch(undefined),
 });
@@ -145,6 +148,8 @@ export interface ViewPrefs {
   shownAbove: ShownAbove;
   folderStatus: FolderStatus;
   density: Density;
+  /** Workspaces of background agents, which Paseo's sidebar hides until Show background. */
+  background: Background;
 }
 
 export function viewPrefs(state: ViewState): ViewPrefs {
@@ -154,6 +159,7 @@ export function viewPrefs(state: ViewState): ViewPrefs {
     shownAbove: state.shownAbove ?? "keep",
     folderStatus: state.folderStatus ?? "dot",
     density: state.density ?? "comfortable",
+    background: state.background ?? "hide",
   };
 }
 

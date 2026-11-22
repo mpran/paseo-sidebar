@@ -197,7 +197,8 @@ export function modeMenu(current: ViewMode): ChoiceEntry[] {
 
 /**
  * Display choices for the current mode. Folder status needs folder rows, so All open and the
- * queues leave it out; touch layouts ignore density, so they leave that out.
+ * queues leave it out; touch layouts ignore density, so they leave that out. Every mode offers
+ * background workspaces.
  */
 export function displayMenu(prefs: ViewPrefs, touch: boolean): ChoiceEntry[] {
   const radio = <K extends keyof ViewPrefs>(
@@ -227,6 +228,11 @@ export function displayMenu(prefs: ViewPrefs, touch: boolean): ChoiceEntry[] {
       radio("Dim in folders", "shownAbove", "dim"),
       radio("Hide from folders", "shownAbove", "hide", "A coordinator stays while a worker is still listed"),
     ]);
+  groups.push([
+    { type: "header", label: "Background workspaces" },
+    radio("Hide", "background", "hide"),
+    radio("Show", "background", "show", "Workspaces of background agents"),
+  ]);
   if (!touch)
     groups.push([
       { type: "header", label: "Density" },

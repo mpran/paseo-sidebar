@@ -11,6 +11,7 @@ import {
   encodeQueueFields,
   encodeWorkspace,
   hasSearchableTitle,
+  shownWorkspaces,
 } from "../shared/entities";
 
 const ref = (id: string) => ({ key: JSON.stringify(["mac", id]) });
@@ -31,6 +32,9 @@ describe("workspace encoding", () => {
       statusEnteredAt: "2026-11-12T10:00:00.000Z",
       lastPromptAt: "2026-11-12T09:30:00.000Z",
       createdAt: "2026-11-01T08:00:00.000Z",
+      background: false,
+      directory: "/Users/me/.paseo/worktrees/feat-x",
+      labels: ["Urgent", "client"],
       kind: "worktree" as const,
       diffStat: { additions: 12, deletions: 3 },
     };
@@ -48,6 +52,9 @@ describe("workspace encoding", () => {
       statusEnteredAt: Date.parse("2026-11-12T10:00:00.000Z"),
       lastPromptAt: Date.parse("2026-11-12T09:30:00.000Z"),
       createdAt: Date.parse("2026-11-01T08:00:00.000Z"),
+      background: false,
+      directory: "/Users/me/.paseo/worktrees/feat-x",
+      labels: ["Urgent", "client"],
     });
   });
 
@@ -66,6 +73,9 @@ describe("workspace encoding", () => {
       statusEnteredAt: null,
       lastPromptAt: null,
       createdAt: "not a date",
+      background: true,
+      directory: "/Users/me/src/app",
+      labels: [],
       kind: "local_checkout" as const,
       diffStat: null,
     };
@@ -79,6 +89,8 @@ describe("workspace encoding", () => {
       statusEnteredAt: null,
       lastPromptAt: null,
       createdAt: null,
+      background: true,
+      labels: [],
     });
   });
 
@@ -97,10 +109,32 @@ describe("workspace encoding", () => {
       statusEnteredAt: "2026-11-12T10:00:00.000Z",
       lastPromptAt: null,
       createdAt: null,
+      background: false,
+      directory: "/d",
+      labels: ["a"],
       kind: "worktree" as const,
       diffStat: null,
     });
     expect(encodeWorkspace(make())).toBe(encodeWorkspace(make()));
+  });
+});
+
+describe("shownWorkspaces", () => {
+  const ws = (key: string, background: boolean) => ({ key, background });
+
+  it("leaves out background workspaces, as Paseo's sidebar does", () => {
+    const list = [ws("a", false), ws("b", true), ws("c", false)];
+    expect(shownWorkspaces(list, false).map((item) => item.key)).toEqual(["a", "c"]);
+  });
+
+  it("keeps every workspace while Show background is on", () => {
+    const list = [ws("a", false), ws("b", true)];
+    expect(shownWorkspaces(list, true)).toBe(list);
+  });
+
+  it("returns the same list when nothing is hidden, so memoized readers keep identity", () => {
+    const list = [ws("a", false), ws("c", false)];
+    expect(shownWorkspaces(list, false)).toBe(list);
   });
 });
 
@@ -119,6 +153,9 @@ describe("queue-only workspace fields", () => {
     statusEnteredAt: null,
     lastPromptAt: null,
     createdAt: null,
+    background: false,
+    directory: "/d",
+    labels: [],
     kind: "worktree" as const,
     diffStat: { additions: 1, deletions: 0 },
   };

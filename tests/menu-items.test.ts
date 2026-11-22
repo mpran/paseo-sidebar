@@ -128,6 +128,7 @@ const prefs = (overrides: Partial<ViewPrefs> = {}): ViewPrefs => ({
   shownAbove: "keep",
   folderStatus: "dot",
   density: "comfortable",
+  background: "hide",
   ...overrides,
 });
 const summary = (entries: ChoiceEntry[]) =>
@@ -241,6 +242,10 @@ describe("displayMenu", () => {
       "*Dot",
       " Counts",
       "—",
+      "# Background workspaces",
+      "*Hide",
+      " Show",
+      "—",
       "# Density",
       "*Comfortable",
       " Compact",
@@ -258,6 +263,10 @@ describe("displayMenu", () => {
       " Dim in folders",
       "*Hide from folders",
       "—",
+      "# Background workspaces",
+      "*Hide",
+      " Show",
+      "—",
       "# Density",
       "*Comfortable",
       " Compact",
@@ -266,33 +275,48 @@ describe("displayMenu", () => {
 
   it("leaves out folder status in All open, which has no folder rows", () => {
     expect(summary(displayMenu(prefs({ mode: "open", density: "compact" }), false))).toEqual([
+      "# Background workspaces",
+      "*Hide",
+      " Show",
+      "—",
       "# Density",
       " Comfortable",
       "*Compact",
     ]);
   });
 
-  it("offers only density in Ship", () => {
+  it("offers background workspaces and density in Ship", () => {
     expect(summary(displayMenu(prefs({ mode: "ship" }), false))).toEqual([
+      "# Background workspaces",
+      "*Hide",
+      " Show",
+      "—",
       "# Density",
       "*Comfortable",
       " Compact",
     ]);
-    expect(summary(displayMenu(prefs({ mode: "inbox" }), false))).toEqual([
+    expect(summary(displayMenu(prefs({ mode: "inbox", background: "show" }), false))).toEqual([
+      "# Background workspaces",
+      " Hide",
+      "*Show",
+      "—",
       "# Density",
       "*Comfortable",
       " Compact",
     ]);
-    expect(displayMenu(prefs({ mode: "inbox" }), true)).toEqual([]);
   });
 
-  it("is empty in Ship on touch, so the Display button hides", () => {
-    expect(displayMenu(prefs({ mode: "ship" }), true)).toEqual([]);
+  it("offers only background workspaces in Ship on touch", () => {
+    expect(summary(displayMenu(prefs({ mode: "ship" }), true))).toEqual([
+      "# Background workspaces",
+      "*Hide",
+      " Show",
+    ]);
   });
 
   it("leaves out density on touch layouts, which ignore it", () => {
     expect(summary(displayMenu(prefs({ mode: "focus" }), true))).not.toContain("# Density");
-    expect(summary(displayMenu(prefs({ mode: "focus" }), true)).at(-1)).toBe(" Hide from folders");
+    expect(summary(displayMenu(prefs({ mode: "focus" }), true)).at(-1)).toBe(" Show");
   });
 
   it("sets the chosen preference", () => {
@@ -300,6 +324,10 @@ describe("displayMenu", () => {
       (entry) => entry.type === "choice" && entry.label === "Counts",
     );
     expect(counts).toMatchObject({ set: { folderStatus: "counts" }, icon: null });
+    const show = displayMenu(prefs(), false).find(
+      (entry) => entry.type === "choice" && entry.label === "Show",
+    );
+    expect(show).toMatchObject({ set: { background: "show" } });
   });
 });
 

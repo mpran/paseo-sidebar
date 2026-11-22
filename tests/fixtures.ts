@@ -43,6 +43,9 @@ export function ws(
     statusEnteredAt: null,
     lastPromptAt: null,
     createdAt: null,
+    background: false,
+    directory: `/src/${id}`,
+    labels: [],
     ...options,
   };
 }

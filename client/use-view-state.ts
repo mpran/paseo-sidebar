@@ -54,10 +54,10 @@ export function useViewState(layout: Layout, prune: (state: ViewState) => ViewSt
   // The header lists as last set, so toggles in one render don't overwrite each other.
   const headers = useRef({ collapsed: [...collapsed], opened: [...opened] });
   headers.current = { collapsed: [...collapsed], opened: [...opened] };
-  const { mode, groupBy, shownAbove, folderStatus, density } = viewPrefs(state);
+  const { mode, groupBy, shownAbove, folderStatus, density, background } = viewPrefs(state);
   const prefs = useMemo<ViewPrefs>(
-    () => ({ mode, groupBy, shownAbove, folderStatus, density }),
-    [mode, groupBy, shownAbove, folderStatus, density],
+    () => ({ mode, groupBy, shownAbove, folderStatus, density, background }),
+    [mode, groupBy, shownAbove, folderStatus, density, background],
   );
 
   /** The fields this session changed and hasn't saved yet. */

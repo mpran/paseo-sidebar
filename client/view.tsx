@@ -56,6 +56,7 @@ import {
   killConfirmation,
 } from "../shared/confirm";
 import { type DragSubject, dropVerdict } from "../shared/drop";
+import { shownWorkspaces } from "../shared/entities";
 import type { Size } from "../shared/geometry";
 import { shownRisk } from "../shared/git";
 import {
@@ -302,12 +303,13 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const compact = host.compact;
   const touch = touchMenus(compact, Platform.OS);
   const paseo = usePaseo();
-  const entities = useEntities();
+  // Every workspace, background ones included: view keys of a hidden workspace survive saves.
+  const allEntities = useEntities();
   const [prStore] = useState(createPrFeedStore);
   const [agentStore] = useState(createAgentFeedStore);
-  const { settings, run } = useLayout(entities.liveProjectKeys);
-  const entitiesRef = useRef(entities);
-  entitiesRef.current = entities;
+  const { settings, run } = useLayout(allEntities.liveProjectKeys);
+  const entitiesRef = useRef(allEntities);
+  entitiesRef.current = allEntities;
   const editable = settings.status === "ready";
   // useSettings parses a new `values` object on every render; the revision tracks its content.
   const revision = settings.status === "ready" ? settings.revision : null;
@@ -334,6 +336,11 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       (workspaceKey) => feedLists(prStore, workspaceKey),
     ),
   );
+  const showBackground = prefs.background === "show";
+  const entities = useMemo(() => {
+    const workspaces = shownWorkspaces(allEntities.workspaces, showBackground);
+    return workspaces === allEntities.workspaces ? allEntities : { ...allEntities, workspaces };
+  }, [allEntities, showBackground]);
   const mode = prefs.mode;
   const queueMode = isQueueMode(mode);
   const dense = prefs.density === "compact" && !touch;

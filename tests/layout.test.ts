@@ -176,14 +176,19 @@ describe("viewSettings", () => {
 });
 
 describe("viewPrefs", () => {
-  it("defaults to Folders, group by folder, keep, dot and comfortable", () => {
+  it("defaults to Folders, group by folder, keep, dot, comfortable and background hidden", () => {
     expect(viewPrefs({})).toEqual({
       mode: "folders",
       groupBy: "folder",
       shownAbove: "keep",
       folderStatus: "dot",
       density: "comfortable",
+      background: "hide",
     });
+  });
+
+  it("drops an unknown background choice instead of failing the document", () => {
+    expect(viewPrefs(viewSettings.schema.parse({ background: "sometimes" })).background).toBe("hide");
   });
 
   it("keeps saved choices", () => {
@@ -194,6 +199,7 @@ describe("viewPrefs", () => {
         shownAbove: "dim",
         folderStatus: "counts",
         density: "compact",
+        background: "show",
       }),
     ).toEqual({
       mode: "open",
@@ -201,6 +207,7 @@ describe("viewPrefs", () => {
       shownAbove: "dim",
       folderStatus: "counts",
       density: "compact",
+      background: "show",
     });
   });
 });

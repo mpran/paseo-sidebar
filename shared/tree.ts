@@ -36,6 +36,11 @@ export interface WorkspaceInfo {
   /** Epoch ms of the last user prompt, or null. */
   lastPromptAt: number | null;
   createdAt: number | null;
+  /** A background agent's workspace, which Paseo's sidebar hides. */
+  background: boolean;
+  directory: string;
+  /** Workspace label names on its host. */
+  labels: string[];
 }
 
 export interface AgentInfo {
