@@ -45,6 +45,7 @@ import {
   runBulkArchive,
   runKills,
 } from "../shared/cleanup";
+import { COMMAND_WAIT_MS, type ViewCommand, commandStep } from "../shared/commands";
 import {
   type Confirmation,
   archiveAllConfirmation,
@@ -59,10 +60,15 @@ import { type DragSubject, dropVerdict } from "../shared/drop";
 import { shownWorkspaces } from "../shared/entities";
 import {
   type LabelChoice,
+  NO_PENDING_LABELS,
   type PendingLabels,
+  failed,
   labelChoices,
   labelKey,
+  landed,
   newLabel,
+  pendingFor,
+  requested,
   unsettled,
   withPending,
 } from "../shared/labels";
@@ -243,8 +249,6 @@ import {
 } from "./web";
 
 type NodeRow = Exclude<TreeRow, { kind: "empty" }>;
-
-const NO_PENDING_LABELS: PendingLabels = new Map();
 
 type MoveSubject =
   | { kind: "folder"; id: string; name: string }
@@ -1036,9 +1040,20 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const assignedRef = useRef<readonly string[]>([]);
   assignedRef.current = labelWorkspace?.labels ?? [];
   const labelRows = useMemo(
-    () => withPending(liveLabels, unsettled(pendingLabels, labelWorkspace?.labels ?? [])),
+    () =>
+      withPending(
+        liveLabels,
+        labelWorkspace && pendingLabels.workspaceKey === labelWorkspace.key
+          ? unsettled(pendingLabels.changes, labelWorkspace.labels)
+          : NO_PENDING_LABELS.changes,
+      ),
     [liveLabels, pendingLabels, labelWorkspace],
   );
+  // Archived while its labels were open.
+  const labelsGone = labelTarget !== null && labelWorkspace === undefined;
+  useEffect(() => {
+    if (labelsGone) setPicker(null);
+  }, [labelsGone]);
 
   const setLabel = useCallback(
     (workspaceKey: string, choice: LabelChoice) => {
@@ -1046,26 +1061,22 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
       if (!ref) return;
       const key = labelKey(choice.name);
       const assigned = !choice.assigned;
-      setPendingLabels((current) => {
-        const next = new Map(unsettled(current, assignedRef.current));
-        next.set(key, { name: choice.name, assigned });
-        return next;
-      });
+      setPendingLabels((current) =>
+        requested(current, workspaceKey, { name: choice.name, assigned }, assignedRef.current),
+      );
       paseo.workspaces
         .ref(ref)
         .setLabel(choice.name, { assigned })
-        .catch((error: unknown) => {
-          setPendingLabels((current) => {
-            if (!current.has(key)) return current;
-            const next = new Map(current);
-            next.delete(key);
-            return next;
-          });
-          show({
-            message: `Couldn't ${assigned ? "add" : "remove"} ${quoted(choice.name)}: ${message(error)}`,
-            error: true,
-          });
-        });
+        .then(
+          () => setPendingLabels((current) => landed(current, workspaceKey, key)),
+          (error: unknown) => {
+            setPendingLabels((current) => failed(current, workspaceKey, key));
+            show({
+              message: `Couldn't ${assigned ? "add" : "remove"} ${quoted(choice.name)}: ${message(error)}`,
+              error: true,
+            });
+          },
+        );
     },
     [allEntities.workspaceRefs, paseo, show],
   );
@@ -1339,7 +1350,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
         name: row.node.title,
         keyboard,
       };
-      setPendingLabels(NO_PENDING_LABELS);
+      setPendingLabels(pendingFor(row.node.workspaceKey));
       if (touch) {
         setPicker({ ...base, anchor: null });
         return;
@@ -1457,42 +1468,85 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
     [show, switchMode, expand, focusSoon],
   );
 
-  const indexRef = useRef(index);
-  indexRef.current = index;
   /** Command Center's Move project to folder…: the picker as a sheet, since no row anchors it. */
   const moveProjectFromCommand = useCallback(
-    (projectKey: string) => {
-      const name = indexRef.current.projectName.get(projectKey);
-      if (name === undefined) {
-        show({ message: "This project isn't in the folder tree", error: true });
+    (projectKey: string, name: string) => {
+      if (!editable) {
+        show({ message: "Folders can't be changed until they load", error: true });
+        return;
+      }
+      if (confirm || edit || composer) {
+        show({ message: "Finish what's open in the sidebar first", error: true });
         return;
       }
       setMenu(null);
       setChoice(null);
       setPicker({
         kind: "move",
-        subject: {
-          kind: "project",
-          key: projectKey,
-          name,
-          folderId: indexRef.current.folderOf.get(projectKey) ?? null,
-        },
+        subject: { kind: "project", key: projectKey, name, folderId: index.folderOf.get(projectKey) ?? null },
         anchor: null,
       });
     },
-    [show],
+    [editable, confirm, edit, composer, index, show],
   );
-  // A command held while the view was away waits for the tree, so its workspace can be found.
-  const commandsReady = viewReady && editable && allEntities.workspaces.length > 0;
-  const commandHandlers = useRef({ showInFolders, moveProjectFromCommand });
-  commandHandlers.current = { showInFolders, moveProjectFromCommand };
+
+  // A Command Center command, until its workspace or project is in the tree: hosts load one by
+  // one, and a command held while the view was away arrives as it mounts.
+  const [heldCommand, setHeldCommand] = useState<{ command: ViewCommand; at: number } | null>(null);
+  const [commandTick, setCommandTick] = useState(0);
   useEffect(() => {
-    if (!commandsReady) return;
-    return viewCommands.listen((command) => {
-      if (command.type === "showInFolders") commandHandlers.current.showInFolders(command.workspaceKey);
-      else commandHandlers.current.moveProjectFromCommand(command.projectKey);
-    });
-  }, [commandsReady]);
+    if (!viewReady) return;
+    return viewCommands.listen((command) => setHeldCommand({ command, at: Date.now() }));
+  }, [viewReady]);
+  useEffect(() => {
+    if (!heldCommand) return;
+    const { command, at } = heldCommand;
+    if (
+      command.type === "showInFolders" &&
+      !showBackground &&
+      allWorkspaceByKey.get(command.workspaceKey)?.background
+    ) {
+      setHeldCommand(null);
+      show({
+        message: "It's a background workspace. Display → Background workspaces → Show lists it.",
+        error: true,
+      });
+      return;
+    }
+    const projectName =
+      command.type === "moveProject" ? index.projectName.get(command.projectKey) : undefined;
+    const found =
+      command.type === "showInFolders"
+        ? revealPath(tree, command.workspaceKey) !== null
+        : projectName !== undefined;
+    const waited = Date.now() - at;
+    const step = commandStep({ found, waitedMs: waited });
+    if (step === "wait") {
+      const timer = setTimeout(() => setCommandTick((tick) => tick + 1), COMMAND_WAIT_MS - waited);
+      return () => clearTimeout(timer);
+    }
+    setHeldCommand(null);
+    if (step === "give up")
+      show({
+        message:
+          command.type === "showInFolders"
+            ? "This workspace isn't in the folder tree"
+            : "This project isn't in the folder tree",
+        error: true,
+      });
+    else if (command.type === "showInFolders") showInFolders(command.workspaceKey);
+    else if (projectName !== undefined) moveProjectFromCommand(command.projectKey, projectName);
+  }, [
+    heldCommand,
+    commandTick,
+    tree,
+    index,
+    showBackground,
+    allWorkspaceByKey,
+    showInFolders,
+    moveProjectFromCommand,
+    show,
+  ]);
 
   /** Ship's Answer: Inbox, Requests open, that workspace's first request row revealed. */
   const answerInInbox = useCallback(
@@ -2513,7 +2567,8 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
   const pickerSubject = picker?.kind === "move" ? picker.subject : undefined;
   const pickerList = pickerSubject ? (
     <FolderPickerList
-      title={touch ? null : `Move ${quoted(pickerSubject.name)} to…`}
+      // The sheet carries the title when there is no row to anchor a popover.
+      title={touch || !picker?.anchor ? null : `Move ${quoted(pickerSubject.name)} to…`}
       options={folderOptions(
         layout,
         pickerSubject.kind === "folder"
@@ -2540,7 +2595,7 @@ export function FoldersView({ theme, layout: host, active, navigation }: PluginS
 
   const labelList = labelTarget ? (
     <LabelPickerList
-      title={touch ? null : `Labels on ${quoted(labelTarget.name)}`}
+      title={touch || !labelTarget.anchor ? null : `Labels on ${quoted(labelTarget.name)}`}
       choices={labelRows}
       theme={theme}
       compact={touch}

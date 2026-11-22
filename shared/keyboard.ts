@@ -68,3 +68,27 @@ export function isFindShortcut(event: ShortcutInput, isMac: boolean): boolean {
   const primary = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   return primary && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "f";
 }
+
+/**
+ * A key in a popover menu: the item index to focus, the field above the list, "close", or null to
+ * leave the key alone. `at` is the focused item's index, -1 when none has focus.
+ */
+export function menuStep(input: {
+  count: number;
+  at: number;
+  key: string;
+  /** A text field sits above the items; ArrowUp from the first item goes to it. */
+  field: boolean;
+}): number | "field" | "close" | null {
+  const { count, at, key, field } = input;
+  if (key === "Tab") return "close";
+  if (count === 0) return null;
+  if (key === "ArrowDown") return at < 0 ? 0 : (at + 1) % count;
+  if (key === "ArrowUp") {
+    if (at === 0 && field) return "field";
+    return at <= 0 ? count - 1 : at - 1;
+  }
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  return null;
+}

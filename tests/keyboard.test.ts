@@ -4,6 +4,7 @@ import {
   type NavRow,
   focusFromKeyboard,
   isFindShortcut,
+  menuStep,
   navigate,
 } from "../shared/keyboard";
 
@@ -116,5 +117,34 @@ describe("isFindShortcut", () => {
     expect(isFindShortcut(press("f", { metaKey: true, shiftKey: true }), true)).toBe(false);
     expect(isFindShortcut(press("f", { metaKey: true, altKey: true }), true)).toBe(false);
     expect(isFindShortcut(press("f"), true)).toBe(false);
+  });
+});
+
+describe("menuStep", () => {
+  it("moves down and up through the items, wrapping at the ends", () => {
+    expect(menuStep({ count: 3, at: 0, key: "ArrowDown", field: false })).toBe(1);
+    expect(menuStep({ count: 3, at: 2, key: "ArrowDown", field: false })).toBe(0);
+    expect(menuStep({ count: 3, at: 0, key: "ArrowUp", field: false })).toBe(2);
+    expect(menuStep({ count: 3, at: 1, key: "ArrowUp", field: false })).toBe(0);
+  });
+
+  it("starts from the first or last item when none has focus", () => {
+    expect(menuStep({ count: 3, at: -1, key: "ArrowDown", field: false })).toBe(0);
+    expect(menuStep({ count: 3, at: -1, key: "ArrowUp", field: false })).toBe(2);
+  });
+
+  it("goes up from the first item to the field above the list", () => {
+    expect(menuStep({ count: 3, at: 0, key: "ArrowUp", field: true })).toBe("field");
+  });
+
+  it("jumps to the ends with Home and End, and closes on Tab", () => {
+    expect(menuStep({ count: 3, at: 1, key: "Home", field: true })).toBe(0);
+    expect(menuStep({ count: 3, at: 1, key: "End", field: true })).toBe(2);
+    expect(menuStep({ count: 3, at: 1, key: "Tab", field: false })).toBe("close");
+  });
+
+  it("ignores other keys and empty lists", () => {
+    expect(menuStep({ count: 3, at: 1, key: "a", field: false })).toBeNull();
+    expect(menuStep({ count: 0, at: -1, key: "ArrowDown", field: true })).toBeNull();
   });
 });

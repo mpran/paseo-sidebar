@@ -30,6 +30,7 @@ export default function contribute(client: PluginClientContext) {
     }),
   ];
   return async () => {
-    for (const cleanup of cleanups) await cleanup();
+    viewCommands.clear();
+    await Promise.allSettled(cleanups.map(async (cleanup) => cleanup()));
   };
 }

@@ -55,6 +55,8 @@ import {
 
 export const INDENT = 14;
 const PAD = 12;
+/** The hover Archive button's distance from the row's right edge, left of the ⋯. */
+const ARCHIVE_RIGHT = 30;
 
 type NodeRow = Exclude<TreeRow, { kind: "empty" }>;
 
@@ -595,8 +597,9 @@ export const Row = memo(function Row({
     { kind: row.kind, queue: row.kind === "workspace" && row.node.queue !== undefined },
     { touch, hovered, editing },
   );
-  // Room the hover buttons take at the end of the title line.
-  const buttonRoom = compact || !showKebab ? 0 : showArchive ? 40 : 18;
+  // Room the hover buttons take at the end of the title line: the ⋯ is 22 wide at 4 from the
+  // edge, the Archive button 22 wide at 30.
+  const buttonRoom = compact || !showKebab ? 0 : showArchive ? ARCHIVE_RIGHT + 22 - 8 : 18;
   let background: string | undefined;
   if (drop === "ok" || flash) background = theme.colors.surface2;
   else if (selected) background = theme.colors.surface2;
@@ -1022,7 +1025,7 @@ export const Row = memo(function Row({
       onPress={() => env.archive(row)}
       style={(state) => ({
         position: "absolute",
-        right: 30,
+        right: ARCHIVE_RIGHT,
         top: twoLines ? 8 : dense ? 1 : 2,
         width: 22,
         height: 22,
@@ -1165,6 +1168,8 @@ export const Row = memo(function Row({
           {agentText}
         </View>
         {editing ? null : trail}
+        {/* A row with nothing trailing keeps its title clear of the hover buttons too. */}
+        {showArchive && !trail ? <View style={{ width: buttonRoom, flexShrink: 0 }} /> : null}
         {archiveButton}
         {kebab}
       </Pressable>

@@ -1,12 +1,13 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { type TextInput as NativeTextInput, Platform, Pressable, Text, View } from "react-native";
 import { type Rect, type Size, placeAtAnchor, placeAtPoint } from "../shared/geometry";
 import type { LabelChoice } from "../shared/labels";
 import type { ChoiceEntry, MenuAction, MenuEntry } from "../shared/menu-items";
+import { menuStep } from "../shared/keyboard";
 import type { FolderOption } from "../shared/tree";
-import { focusNode, keyDownProps, watchDismiss } from "./web";
+import { focusNode, hasFocusWithin, keyDownProps, watchDismiss } from "./web";
 
 /** Where a popover opens, in the view's own coordinates. */
 export type Anchor = { kind: "point"; x: number; y: number } | ({ kind: "rect" } & Rect);
@@ -196,6 +197,7 @@ function Item({
         </Text>
         {hint ? (
           <Text
+            numberOfLines={2}
             selectable={false}
             style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 14 }}
           >
@@ -208,8 +210,12 @@ function Item({
   );
 }
 
-/** Arrow keys, Home and End move between items; Tab closes. Enter presses the focused item. */
-function useItemFocus(autoFocus: boolean, onClose: () => void) {
+/**
+ * Arrow keys, Home and End move between items; Tab closes. Enter presses the focused item. With
+ * `field`, ArrowUp from the first item focuses it. The focused item is read from the document,
+ * so items that come, go or move between presses keep their place.
+ */
+function useItemFocus(autoFocus: boolean, onClose: () => void, field?: () => void) {
   const items = useRef<(View | null)[]>([]);
   const index = useRef(-1);
   useEffect(() => {
@@ -226,30 +232,29 @@ function useItemFocus(autoFocus: boolean, onClose: () => void) {
   const register = (position: number) => (node: View | null) => {
     items.current[position] = node;
   };
-  const keyProps = keyDownProps((event) => {
-    const live = items.current
+  const live = () =>
+    items.current
       .map((item, position) => ({ item, position }))
       .filter((entry) => entry.item !== null);
-    if (live.length === 0) return;
-    const at = live.findIndex((entry) => entry.position === index.current);
-    let next: number | null = null;
-    if (event.key === "ArrowDown") next = at < 0 ? 0 : (at + 1) % live.length;
-    else if (event.key === "ArrowUp") next = at <= 0 ? live.length - 1 : at - 1;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = live.length - 1;
-    else if (event.key === "Tab") {
-      event.preventDefault();
-      onClose();
-      return;
-    }
-    if (next === null) return;
-    event.preventDefault();
-    const target = live[next];
+  const focusAt = (at: number) => {
+    const target = live()[at];
     if (!target) return;
     index.current = target.position;
     focusNode(target.item);
+  };
+  const keyProps = keyDownProps((event) => {
+    const entries = live();
+    if (entries.length === 0) return;
+    const focused = entries.findIndex((entry) => hasFocusWithin(entry.item));
+    const at = focused >= 0 ? focused : entries.findIndex((entry) => entry.position === index.current);
+    const step = menuStep({ count: entries.length, at, key: event.key, field: field !== undefined });
+    if (step === null) return;
+    event.preventDefault();
+    if (step === "close") onClose();
+    else if (step === "field") field?.();
+    else focusAt(step);
   });
-  return { register, keyProps };
+  return { register, keyProps, focusFirst: () => focusAt(0) };
 }
 
 export function MenuList({
@@ -435,25 +440,40 @@ export function LabelPickerList({
   onClose(): void;
 }) {
   const [value, setValue] = useState("");
-  const { register, keyProps } = useItemFocus(autoFocus, onClose);
+  const field = useRef<NativeTextInput | null>(null);
+  // Keyboard-opened with labels: the first label takes focus. Otherwise the field does.
+  const listFocus = autoFocus && choices.length > 0;
+  const { register, keyProps, focusFirst } = useItemFocus(listFocus, onClose, () =>
+    field.current?.focus(),
+  );
   const list = choices.map((choice, position) => (
     <Item
       key={choice.name.toLowerCase()}
       icon={choice.assigned ? "Check" : null}
       label={choice.name}
       checked={choice.assigned}
-      disabled={choice.pending}
       compact={compact}
       theme={theme}
-      register={choice.pending ? undefined : register(position)}
-      onPress={() => onToggle(choice)}
+      register={register(position)}
+      // Stays focusable while its call runs, so arrow keys keep their place; presses wait.
+      onPress={() => {
+        if (!choice.pending) onToggle(choice);
+      }}
+      trailing={
+        choice.pending ? (
+          <Text selectable={false} style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+            saving…
+          </Text>
+        ) : null
+      }
     />
   ));
   return (
     <View>
       {title ? <Header title={title} theme={theme} /> : null}
       <TextInput
-        autoFocus={!autoFocus && !compact}
+        ref={field}
+        autoFocus={!compact && !listFocus}
         value={value}
         placeholder="New label"
         placeholderTextColor={theme.colors.foregroundMuted}
@@ -465,6 +485,9 @@ export function LabelPickerList({
         submitBehavior="submit"
         blurOnSubmit={false}
         onChangeText={setValue}
+        onKeyPress={(event) => {
+          if (event.nativeEvent.key === "ArrowDown" && choices.length > 0) focusFirst();
+        }}
         onSubmitEditing={() => {
           if (value.trim() === "") return;
           onCreate(value);

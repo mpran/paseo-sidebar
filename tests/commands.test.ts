@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type ViewCommand, createCommandBus } from "../shared/commands";
+import { COMMAND_WAIT_MS, type ViewCommand, commandStep, createCommandBus } from "../shared/commands";
 
 const show: ViewCommand = { type: "showInFolders", workspaceKey: "w1" };
 const move: ViewCommand = { type: "moveProject", projectKey: "p1" };
@@ -54,4 +54,48 @@ describe("command bus", () => {
     expect(second).toEqual([show]);
     expect(first).toEqual([move]);
   });
+
+  it("drops a held command the view didn't take in time", () => {
+    let now = 0;
+    const bus = createCommandBus({ now: () => now, holdMs: 15_000 });
+    bus.send(show);
+    now = 15_001;
+    const got: ViewCommand[] = [];
+    bus.listen((command) => got.push(command));
+    expect(got).toEqual([]);
+  });
+
+  it("hands over a held command still in time", () => {
+    let now = 0;
+    const bus = createCommandBus({ now: () => now, holdMs: 15_000 });
+    bus.send(show);
+    now = 14_000;
+    const got: ViewCommand[] = [];
+    bus.listen((command) => got.push(command));
+    expect(got).toEqual([show]);
+  });
+
+  it("forgets a held command when cleared", () => {
+    const bus = createCommandBus();
+    bus.send(show);
+    bus.clear();
+    const got: ViewCommand[] = [];
+    bus.listen((command) => got.push(command));
+    expect(got).toEqual([]);
+  });
 });
+
+describe("commandStep", () => {
+  it("runs once the target is in the tree", () => {
+    expect(commandStep({ found: true, waitedMs: 0 })).toBe("run");
+  });
+
+  it("waits for the tree while the hosts may still be loading", () => {
+    expect(commandStep({ found: false, waitedMs: 2_000 })).toBe("wait");
+  });
+
+  it("gives up once the wait is over", () => {
+    expect(commandStep({ found: false, waitedMs: COMMAND_WAIT_MS })).toBe("give up");
+  });
+});
+

@@ -43,7 +43,7 @@ interface DomPointerEvent {
   readonly target: unknown;
 }
 
-declare const document: Target & { hasFocus(): boolean };
+declare const document: Target & { hasFocus(): boolean; readonly activeElement: unknown };
 declare const window: Target;
 declare const navigator: { readonly userAgent?: string; readonly platform?: string } | undefined;
 
@@ -133,6 +133,12 @@ export function setTooltip(node: unknown, text: string | null): void {
 
 export function focusNode(node: unknown): void {
   asNode(node)?.focus({ preventScroll: false });
+}
+
+/** Whether focus is on `node` or inside it. Always false on native. */
+export function hasFocusWithin(node: unknown): boolean {
+  const target = asNode(node);
+  return target !== null && target.contains(document.activeElement);
 }
 
 /** False while another window or app has focus, e.g. after Cmd-Tab. Always true on native. */

@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { labelChoices, labelKey, newLabel, unsettled, withPending } from "../shared/labels";
+import {
+  failed,
+  labelChoices,
+  labelKey,
+  landed,
+  newLabel,
+  pendingFor,
+  requested,
+  unsettled,
+  withPending,
+} from "../shared/labels";
 
 describe("labelKey", () => {
   it("matches names the way Paseo does: case and runs of spaces don't count", () => {
@@ -60,17 +70,20 @@ describe("withPending", () => {
     { name: "Urgent", assigned: true },
   ];
 
-  it("shows each pending change instead of the live state", () => {
-    const pending = new Map([[labelKey("backend"), { name: "backend", assigned: true }]]);
-    expect(withPending(live, pending)).toEqual([
+  it("shows each pending change instead of the live state, saving while its call runs", () => {
+    const changes = new Map([
+      [labelKey("backend"), { name: "backend", assigned: true, inFlight: true }],
+      [labelKey("urgent"), { name: "Urgent", assigned: false, inFlight: false }],
+    ]);
+    expect(withPending(live, changes)).toEqual([
       { name: "backend", assigned: true, pending: true },
-      { name: "Urgent", assigned: true, pending: false },
+      { name: "Urgent", assigned: false, pending: false },
     ]);
   });
 
   it("adds a new label being assigned, in A–Z order", () => {
-    const pending = new Map([[labelKey("Client"), { name: "Client", assigned: true }]]);
-    expect(withPending(live, pending).map((choice) => choice.name)).toEqual([
+    const changes = new Map([[labelKey("Client"), { name: "Client", assigned: true, inFlight: true }]]);
+    expect(withPending(live, changes).map((choice) => choice.name)).toEqual([
       "backend",
       "Client",
       "Urgent",
@@ -80,16 +93,55 @@ describe("withPending", () => {
 
 describe("unsettled", () => {
   it("drops pending changes the live labels now show", () => {
-    const pending = new Map([
-      [labelKey("backend"), { name: "backend", assigned: true }],
-      [labelKey("urgent"), { name: "Urgent", assigned: false }],
+    const changes = new Map([
+      [labelKey("backend"), { name: "backend", assigned: true, inFlight: false }],
+      [labelKey("urgent"), { name: "Urgent", assigned: false, inFlight: false }],
     ]);
-    const next = unsettled(pending, ["backend", "Urgent"]);
+    const next = unsettled(changes, ["backend", "Urgent"]);
     expect([...next.keys()]).toEqual([labelKey("urgent")]);
   });
 
   it("returns the same map when nothing settled", () => {
-    const pending = new Map([[labelKey("backend"), { name: "backend", assigned: true }]]);
-    expect(unsettled(pending, [])).toBe(pending);
+    const changes = new Map([[labelKey("backend"), { name: "backend", assigned: true, inFlight: true }]]);
+    expect(unsettled(changes, [])).toBe(changes);
+  });
+});
+
+describe("pending label transitions", () => {
+  const backend = { name: "backend", assigned: true };
+
+  it("records a request for the picker's workspace, running", () => {
+    const next = requested(pendingFor("w1"), "w1", backend, []);
+    expect(next.workspaceKey).toBe("w1");
+    expect(next.changes.get(labelKey("backend"))).toEqual({ ...backend, inFlight: true });
+  });
+
+  it("drops settled changes when it records a new one", () => {
+    const first = requested(pendingFor("w1"), "w1", backend, []);
+    const next = requested(first, "w1", { name: "ops", assigned: true }, ["backend"]);
+    expect([...next.changes.keys()]).toEqual([labelKey("ops")]);
+  });
+
+  it("keeps the change once its call lands, until the live labels show it", () => {
+    const next = landed(requested(pendingFor("w1"), "w1", backend, []), "w1", labelKey("backend"));
+    expect(next.changes.get(labelKey("backend"))).toEqual({ ...backend, inFlight: false });
+  });
+
+  it("forgets a change whose call failed", () => {
+    const next = failed(requested(pendingFor("w1"), "w1", backend, []), "w1", labelKey("backend"));
+    expect(next.changes.size).toBe(0);
+  });
+
+  it("leaves another workspace's changes alone when an older call lands or fails", () => {
+    const other = requested(pendingFor("w2"), "w2", backend, []);
+    expect(failed(other, "w1", labelKey("backend"))).toBe(other);
+    expect(landed(other, "w1", labelKey("backend"))).toBe(other);
+  });
+
+  it("starts over when a request comes for a different workspace", () => {
+    const other = requested(pendingFor("w2"), "w2", backend, []);
+    const next = requested(other, "w1", { name: "ops", assigned: true }, []);
+    expect(next.workspaceKey).toBe("w1");
+    expect([...next.changes.keys()]).toEqual([labelKey("ops")]);
   });
 });
