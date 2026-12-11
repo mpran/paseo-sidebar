@@ -14,7 +14,7 @@ import {
   lineText,
   text,
 } from "./queues";
-import type { Indicator } from "./status";
+import { INDICATORS, type Indicator, isWorking } from "./status";
 import type { WorkspaceInfo, WorkspaceNode } from "./tree";
 import {
   type SectionNode,
@@ -38,8 +38,6 @@ export const BASELINE_MAX = 500;
 const SKEW_MS = 5 * 60_000;
 const TITLE_MAX = 80;
 const CONTEXT_MAX = 120;
-
-const INDICATORS = ["needs_input", "failed", "running", "attention", "done"] as const;
 
 /** A PR field this version can't read is unknown (absent), never a parse error. */
 function known<const T extends readonly [string, ...string[]]>(values: T) {
@@ -218,8 +216,8 @@ function diffParts(entry: BaselineEntry, workspace: WorkspaceInfo, now: PrNow | 
 
 function sectionOf(parts: readonly ChangePart[]): Change["section"] | null {
   const status = parts.find((part) => part.kind === "status");
-  // A status change to running alone isn't news.
-  if (status && parts.length === 1 && status.to === "running") return null;
+  // A status change to running or waiting alone isn't news.
+  if (status && parts.length === 1 && isWorking(status.to)) return null;
   if (parts.some((part) => part.kind === "started")) return "started";
   return (status && statusSection(status.to)) ?? (parts.length > 0 ? "pr" : null);
 }
@@ -278,6 +276,7 @@ const STATUS_LABELS: Record<Indicator, string> = {
   needs_input: "Needs input",
   failed: "Failed",
   running: "Working",
+  waiting: "Waiting",
   attention: "Ready to review",
   done: "Done",
 };
@@ -517,7 +516,7 @@ export function catchUpSections(
     searchText,
     listed: rows,
     unchanged: Math.max(0, active.length - changed),
-    working: active.filter((workspace) => workspace.indicator === "running").length,
+    working: active.filter((workspace) => isWorking(workspace.indicator)).length,
   };
 }
 

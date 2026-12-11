@@ -187,15 +187,16 @@ describe("findRuns", () => {
 
 describe("runBar", () => {
   it("has one segment per status in bar order, zero counts left out", () => {
-    const bar = runBar(["done", "running", "needs_input", "done", "attention", "failed", "running"]);
+    const bar = runBar(["done", "running", "waiting", "needs_input", "done", "attention", "failed", "running"]);
     expect(bar.segments).toEqual([
       { indicator: "needs_input", count: 1 },
       { indicator: "failed", count: 1 },
       { indicator: "attention", count: 1 },
       { indicator: "running", count: 2 },
+      { indicator: "waiting", count: 1 },
       { indicator: "done", count: 2 },
     ]);
-    expect(bar.summary).toBe("7 workers · 1 need you · 1 failed · 1 to review · 2 working · 2 done");
+    expect(bar.summary).toBe("8 workers · 1 need you · 1 failed · 1 to review · 2 working · 1 waiting · 2 done");
   });
 
   it("omits zero parts and says 1 worker", () => {

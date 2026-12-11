@@ -17,6 +17,37 @@ import {
 const ref = (id: string) => ({ key: JSON.stringify(["mac", id]) });
 
 describe("workspace encoding", () => {
+  const withIndicator = (indicator: string) =>
+    decodeWorkspace(
+      ref("w").key,
+      encodeWorkspace({
+        project: ref("p"),
+        name: "w",
+        title: null,
+        branch: null,
+        pinnedAt: null,
+        indicator: indicator as "done",
+        indicatorLabel: null,
+        parentAgent: null,
+        archivingAt: null,
+        statusEnteredAt: null,
+        lastPromptAt: null,
+        createdAt: null,
+        background: false,
+        directory: "/w",
+        labels: [],
+      }),
+    ).indicator;
+
+  it("keeps waiting", () => {
+    expect(withIndicator("waiting")).toBe("waiting");
+  });
+
+  it("reads a status this version doesn't know as running, never as safe to archive", () => {
+    expect(withIndicator("hibernating")).toBe("running");
+    expect(withIndicator("toString")).toBe("running");
+  });
+
   it("round-trips the fields the tree reads", () => {
     const snapshot = {
       ref: ref("w1"),

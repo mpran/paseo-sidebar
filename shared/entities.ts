@@ -1,4 +1,4 @@
-import type { Indicator } from "./status";
+import { type Indicator, knownIndicator } from "./status";
 import type { AgentInfo, DiffStat, WorkspaceInfo, WorkspaceKind } from "./tree";
 
 /**
@@ -121,7 +121,7 @@ export function decodeWorkspace(key: string, encoded: string): WorkspaceInfo {
     title,
     branch,
     pinnedAt,
-    indicator,
+    indicator: knownIndicator(indicator),
     indicatorLabel,
     parentAgentKey,
     archiving,

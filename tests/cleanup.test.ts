@@ -153,6 +153,10 @@ describe("cleanupEligible", () => {
     expect(cleanupEligible(ws("w", "brain"), null, false)).toBe(false);
   });
 
+  it("leaves out waiting workspaces: archiving would kill their background work", () => {
+    expect(eligible(ws("w", "brain", { indicator: "waiting" }))).toBe(false);
+  });
+
   it("leaves out pinned and archiving workspaces", () => {
     expect(eligible(ws("w", "brain", { pinnedAt: "2026-01-01T00:00:00.000Z" }))).toBe(false);
     expect(eligible(ws("w", "brain", { archiving: true }))).toBe(false);

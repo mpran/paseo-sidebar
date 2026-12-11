@@ -1,4 +1,17 @@
-export type Indicator = "needs_input" | "failed" | "running" | "attention" | "done";
+/** Paseo's workspace statuses. `waiting` (0.21+): no turn running, but background work or other agents are. */
+export const INDICATORS = ["needs_input", "failed", "running", "waiting", "attention", "done"] as const;
+
+export type Indicator = (typeof INDICATORS)[number];
+
+/** A status this version doesn't know reads as running, so nothing offers to archive it. */
+export function knownIndicator(value: string): Indicator {
+  return INDICATORS.find((indicator) => indicator === value) ?? "running";
+}
+
+/** Has work in progress: archiving would kill it. */
+export function isWorking(indicator: Indicator): boolean {
+  return indicator === "running" || indicator === "waiting";
+}
 
 /**
  * Paseo's native status-dot band (statusDot* in the app theme). Plugins don't receive it, so it
@@ -10,10 +23,11 @@ export const NATIVE_DOTS = {
 } as const;
 
 const RANK: Record<Indicator, number> = {
-  needs_input: 4,
-  attention: 3,
-  failed: 2,
-  running: 1,
+  needs_input: 5,
+  attention: 4,
+  failed: 3,
+  running: 2,
+  waiting: 1,
   done: 0,
 };
 
@@ -43,7 +57,8 @@ export interface DotStyle {
   color: string;
   /** Thin spinning ring around the dot. */
   ring: boolean;
-  glyph: "alert" | null;
+  /** `dashed`: a still dashed ring in place of the dot. */
+  glyph: "alert" | "dashed" | null;
   opacity: number;
 }
 
@@ -55,6 +70,8 @@ export function dotStyle(
   switch (indicator) {
     case "running":
       return { color: band.running, ring: true, glyph: null, opacity: 1 };
+    case "waiting":
+      return { color: band.running, ring: false, glyph: "dashed", opacity: 1 };
     case "needs_input":
       return { color: band.warning, ring: false, glyph: "alert", opacity: 1 };
     case "attention":

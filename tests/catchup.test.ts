@@ -161,6 +161,18 @@ describe("catchUp", () => {
     expect(result.changes).toEqual([]);
   });
 
+  it("doesn't list a change to waiting alone, and lists one from waiting to done", () => {
+    const to = (from: "done" | "waiting", indicator: "done" | "waiting") =>
+      catchUp(baseline({ [key("a")]: entry({ i: from }) }), now([ws("a", "docksnap", { indicator })])).changes;
+    expect(to("done", "waiting")).toEqual([]);
+    expect(to("waiting", "done")[0]?.section).toBe("finished");
+  });
+
+  it("keeps a waiting entry through the schema", () => {
+    const value = baseline({ [key("a")]: entry({ i: "waiting" }) });
+    expect(catchupSettings.schema.parse({ baseline: value })).toStrictEqual({ baseline: value });
+  });
+
   it("lists a change to running with a PR change, under PR and checks", () => {
     const result = catchUp(
       baseline({ [key("a")]: entry({ i: "done" }) }),

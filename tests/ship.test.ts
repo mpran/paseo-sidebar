@@ -61,6 +61,7 @@ describe("shipBucket", () => {
 
   it("puts working agents, drafts and running checks in flight", () => {
     expect(bucket({ ...done, indicator: "running" }, pr())).toBe("flight");
+    expect(bucket({ ...done, indicator: "waiting" }, pr({ review: "approved" }))).toBe("flight");
     expect(bucket(done, pr({ state: "draft" }))).toBe("flight");
     expect(bucket(done, pr({ ci: ci("running", 1, 0, 2) }))).toBe("flight");
   });
@@ -691,6 +692,7 @@ describe("shipArchiveOk", () => {
   it("refuses once the row has left Landed, or its agent is working or waiting", () => {
     expect(shipArchiveOk(key("w"), nothing, data(undefined, clean, {}, "open"))).toBe(false);
     expect(shipArchiveOk(key("w"), nothing, data(ws("w", "docksnap", { indicator: "running" })))).toBe(false);
+    expect(shipArchiveOk(key("w"), nothing, data(ws("w", "docksnap", { indicator: "waiting" })))).toBe(false);
     expect(shipArchiveOk(key("w"), nothing, data(ws("w", "docksnap", { indicator: "needs_input" })))).toBe(false);
     expect(shipArchiveOk(key("x"), nothing, data())).toBe(false);
   });

@@ -201,6 +201,19 @@ export const StatusDot = memo(function StatusDot({
         <Icon name="CircleAlert" size={alert} color={theme.colors.surface0} />
       </View>
     );
+  } else if (style.glyph === "dashed" && !aggregate) {
+    mark = (
+      <View
+        style={{
+          width: 10,
+          height: 10,
+          borderRadius: 5,
+          borderWidth: RING_STROKE,
+          borderStyle: "dashed",
+          borderColor: style.color,
+        }}
+      />
+    );
   } else if (style.ring && !aggregate) {
     mark = (
       <>

@@ -26,6 +26,7 @@ describe("statusCounts", () => {
       failed: 0,
       attention: 0,
       running: 0,
+      waiting: 0,
       doneToday: 1,
     });
   });
@@ -36,6 +37,7 @@ describe("statusCounts", () => {
       failed: 0,
       attention: 1,
       running: 1,
+      waiting: 0,
       doneToday: 0,
     });
   });
@@ -46,6 +48,7 @@ describe("statusCounts", () => {
       failed: 1,
       attention: 0,
       running: 1,
+      waiting: 0,
       doneToday: 1,
     });
   });
@@ -56,33 +59,42 @@ describe("statusCounts", () => {
       failed: 0,
       attention: 0,
       running: 0,
+      waiting: 0,
       doneToday: 0,
     });
     expect(counts.get(F("avenue"))?.running).toBe(0);
   });
 });
 
+describe("statusCounts: waiting", () => {
+  it("counts waiting workspaces on their own", () => {
+    const waiting = input([ws("w", "brain", { indicator: "waiting" })], []);
+    expect(statusCounts(waiting.tree, waiting.workspaces, MIDNIGHT).get(PR("brain"))?.waiting).toBe(1);
+  });
+});
+
 describe("countEntries and countsSummary", () => {
-  const sample = { needs_input: 2, failed: 1, attention: 0, running: 5, doneToday: 3 };
+  const sample = { needs_input: 2, failed: 1, attention: 0, running: 5, waiting: 1, doneToday: 3 };
 
   it("list non-zero counts in Paseo's status order", () => {
     expect(countEntries(sample)).toEqual([
       { kind: "needs_input", count: 2 },
       { kind: "failed", count: 1 },
       { kind: "running", count: 5 },
+      { kind: "waiting", count: 1 },
       { kind: "doneToday", count: 3 },
     ]);
   });
 
   it("spell the counts out", () => {
-    expect(countsSummary(sample)).toBe("2 need input · 1 failed · 5 working · 3 done today");
-    expect(countsSummary({ needs_input: 1, failed: 0, attention: 4, running: 0, doneToday: 0 })).toBe(
+    expect(countsSummary(sample)).toBe("2 need input · 1 failed · 5 working · 1 waiting · 3 done today");
+    expect(countsSummary({ needs_input: 1, failed: 0, attention: 4, running: 0, waiting: 0, doneToday: 0 })).toBe(
       "1 needs input · 4 ready to review",
     );
   });
 
   it("are empty when everything is zero", () => {
-    const zero = { needs_input: 0, failed: 0, attention: 0, running: 0, doneToday: 0 };
+    const zero = { needs_input: 0, failed: 0, attention: 0, running: 0, waiting: 0, doneToday: 0 };
     expect(countEntries(zero)).toEqual([]);
     expect(countsSummary(zero)).toBe("");
   });

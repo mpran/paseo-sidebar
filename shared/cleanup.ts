@@ -23,7 +23,7 @@ import {
   sizeGate,
   text,
 } from "./queues";
-import type { Indicator } from "./status";
+import { type Indicator, isWorking } from "./status";
 import type { WorkspaceInfo, WorkspaceKind } from "./tree";
 import {
   type SectionNode,
@@ -117,7 +117,7 @@ export function cleanupEligible(
     kind === "worktree" &&
     workspace.pinnedAt === null &&
     !workspace.archiving &&
-    workspace.indicator !== "running" &&
+    !isWorking(workspace.indicator) &&
     workspace.indicator !== "needs_input" &&
     !liveWorkers
   );

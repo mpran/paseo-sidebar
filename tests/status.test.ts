@@ -13,6 +13,13 @@ describe("worstIndicator", () => {
     expect(worstIndicator(null, "running")).toBe("running");
   });
 
+  it("ranks waiting below running and above done", () => {
+    expect(worstIndicator("waiting", "running")).toBe("running");
+    expect(worstIndicator("waiting", "failed")).toBe("failed");
+    expect(worstIndicator("done", "waiting")).toBe("waiting");
+    expect(worstIndicator("waiting", null)).toBe("waiting");
+  });
+
   it("prefers needs input over attention", () => {
     expect(worstIndicator("attention", "needs_input")).toBe("needs_input");
     expect(worstIndicator("needs_input", "attention")).toBe("needs_input");
@@ -47,6 +54,15 @@ describe("dotStyle", () => {
       opacity: 1,
     });
     expect(NATIVE_DOTS.dark.running).toBe("#5caaf6");
+  });
+
+  it("maps waiting to the native blue with a still dashed ring", () => {
+    expect(dotStyle("waiting", dark)).toEqual({
+      color: NATIVE_DOTS.dark.running,
+      ring: false,
+      glyph: "dashed",
+      opacity: 1,
+    });
   });
 
   it("maps needs input to the native amber with an alert glyph", () => {

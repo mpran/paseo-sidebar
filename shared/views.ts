@@ -1,6 +1,6 @@
 import { sameValue } from "./equal";
 import { parsePlacementKey } from "./placement";
-import { type Indicator, worstIndicator } from "./status";
+import { type Indicator, isWorking, worstIndicator } from "./status";
 import type { GroupBy, ShownAbove, ViewState } from "./layout";
 import type { QueueAction, QueueRow } from "./queues";
 import { contains, coveringAgents } from "./search";
@@ -48,12 +48,12 @@ export function localDayStart(now: number, offset = 0): number {
   return date.getTime();
 }
 
-/** Running, or active at or after local midnight. */
+/** Running or waiting, or active at or after local midnight. */
 export function isToday(
   workspace: ActivityTimes & { indicator: Indicator },
   midnight: number,
 ): boolean {
-  if (workspace.indicator === "running") return true;
+  if (isWorking(workspace.indicator)) return true;
   const at = lastActivity(workspace);
   return at !== null && at >= midnight;
 }
@@ -418,11 +418,11 @@ const SECTION_ORDER: Record<FocusSectionId, (left: SortValues, right: SortValues
     Number(left.indicator !== "needs_input") - Number(right.indicator !== "needs_input") ||
     newestFirst(left.statusEnteredAt, right.statusEnteredAt),
   review: (left, right) => newestFirst(left.statusEnteredAt, right.statusEnteredAt),
-  // Running rows keep their start order so they don't reshuffle; the rest go newest first.
+  // Working rows keep their start order so they don't reshuffle; the rest go newest first.
   today: (left, right) => {
-    const running = Number(right.indicator === "running") - Number(left.indicator === "running");
-    if (running !== 0) return running;
-    return left.indicator === "running"
+    const working = Number(isWorking(right.indicator)) - Number(isWorking(left.indicator));
+    if (working !== 0) return working;
+    return isWorking(left.indicator)
       ? newestFirst(right.statusEnteredAt, left.statusEnteredAt)
       : newestFirst(left.activity, right.activity);
   },
@@ -539,6 +539,7 @@ const STATUS_GROUPS: readonly { indicator: Indicator; label: string; icon: strin
   { indicator: "failed", label: "Failed", icon: "CircleX" },
   { indicator: "attention", label: "Ready to review", icon: "CircleCheck" },
   { indicator: "running", label: "Working", icon: "CircleDot" },
+  { indicator: "waiting", label: "Waiting", icon: "CircleDashed" },
   { indicator: "done", label: "Done", icon: "CircleCheck" },
 ];
 
@@ -835,23 +836,32 @@ export interface StatusCounts {
   failed: number;
   attention: number;
   running: number;
+  waiting: number;
   doneToday: number;
 }
 
 export type CountKind = keyof StatusCounts;
 
-const COUNT_ORDER: readonly CountKind[] = ["needs_input", "failed", "attention", "running", "doneToday"];
+const COUNT_ORDER: readonly CountKind[] = [
+  "needs_input",
+  "failed",
+  "attention",
+  "running",
+  "waiting",
+  "doneToday",
+];
 
 const COUNT_WORDS: Record<CountKind, (count: number) => string> = {
   needs_input: (count) => `${count} need${count === 1 ? "s" : ""} input`,
   failed: (count) => `${count} failed`,
   attention: (count) => `${count} ready to review`,
   running: (count) => `${count} working`,
+  waiting: (count) => `${count} waiting`,
   doneToday: (count) => `${count} done today`,
 };
 
 function zeroCounts(): StatusCounts {
-  return { needs_input: 0, failed: 0, attention: 0, running: 0, doneToday: 0 };
+  return { needs_input: 0, failed: 0, attention: 0, running: 0, waiting: 0, doneToday: 0 };
 }
 
 /**

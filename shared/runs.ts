@@ -163,12 +163,13 @@ export function coordinatorAgent(run: Run, agents: readonly AgentDetail[]): Agen
 
 // ------------------------------------------------------------------ bar
 
-const BAR_ORDER: readonly Indicator[] = ["needs_input", "failed", "attention", "running", "done"];
+const BAR_ORDER: readonly Indicator[] = ["needs_input", "failed", "attention", "running", "waiting", "done"];
 const BAR_WORD: Record<Indicator, string> = {
   needs_input: "need you",
   failed: "failed",
   attention: "to review",
   running: "working",
+  waiting: "waiting",
   done: "done",
 };
 
@@ -193,8 +194,9 @@ const RUN_RANK: Record<Indicator, number> = {
   needs_input: 0,
   failed: 1,
   running: 2,
-  attention: 3,
-  done: 4,
+  waiting: 3,
+  attention: 4,
+  done: 5,
 };
 
 function oldestFirst(left: number | null, right: number | null): number {

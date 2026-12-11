@@ -21,7 +21,7 @@ import {
   sizeGate,
   text,
 } from "./queues";
-import type { Indicator } from "./status";
+import { type Indicator, isWorking } from "./status";
 import type { DiffStat, WorkspaceInfo, WorkspaceKind } from "./tree";
 import {
   type SectionNode,
@@ -71,7 +71,7 @@ export function shipBucket(
   }
   if (pr.state === "merged" || pr.state === "closed") return "landed";
   if (
-    workspace.indicator === "running" ||
+    isWorking(workspace.indicator) ||
     pr.state === "draft" ||
     (pr.ci?.state === "running" && workspace.indicator !== "failed")
   )
@@ -109,7 +109,7 @@ function bucketOf(input: ShipInput, workspace: WorkspaceInfo): ShipSectionId | n
 
 /** An agent is working or waiting in the workspace: Landed offers no Archive meanwhile. */
 function busy(workspace: WorkspaceInfo): boolean {
-  return workspace.indicator === "running" || workspace.indicator === "needs_input";
+  return isWorking(workspace.indicator) || workspace.indicator === "needs_input";
 }
 
 /**
@@ -157,6 +157,7 @@ function blockedReasons(pr: PrInfo): string[] {
 
 function flightWord(workspace: WorkspaceInfo, pr: PrInfo | null): string {
   if (workspace.indicator === "running") return "agent working";
+  if (workspace.indicator === "waiting") return "agent waiting on background work";
   if (workspace.indicator === "needs_input") return "agent waiting on you";
   return pr?.state === "draft" ? "draft" : "checks running";
 }

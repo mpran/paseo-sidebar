@@ -94,6 +94,7 @@ describe("isToday", () => {
       true,
     );
     expect(isToday({ indicator: "running", ...times(null, null) }, midnight)).toBe(true);
+    expect(isToday({ indicator: "waiting", ...times(null, null) }, midnight)).toBe(true);
   });
 
   it("doesn't count a workspace without any time", () => {

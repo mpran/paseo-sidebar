@@ -162,6 +162,18 @@ describe("openGroups: Status", () => {
     ]);
   });
 
+  it("gives waiting its own group after Working", () => {
+    const some = openGroups(
+      input([
+        ws("d", "brain"),
+        ws("w", "brain", { indicator: "waiting" }),
+        ws("r", "brain", { indicator: "running" }),
+      ], []),
+      "status",
+    );
+    expect(some.map((item) => item.label)).toEqual(["Working", "Waiting", "Done"]);
+  });
+
   it("lists rows flat, newest status change first, workers marked", () => {
     const done = group(groups, "section:open:status:done");
     expect(titles(done?.children)).toEqual(["W old", "Brain", "Week", "Old", "Never"]);
